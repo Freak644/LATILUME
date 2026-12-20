@@ -18,16 +18,17 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.4.1'
       - uses: android-actions/setup-android@v3
         with:
+          cmdline-tools-version: '17093898'
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
       - name: Install Android platform and build tools
-        run: sdkmanager "platforms;android-37" "build-tools;36.0.0" "platform-tools"
+        run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0" "platform-tools"
       - name: Build and check debug APK
         run: gradle -p android --stacktrace :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
       - name: Check permissions and record digest
@@ -58,20 +59,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [30, 37]
+        include:
+          - api: 30
+            image: '30'
+          - api: 37
+            image: '37.2'
     env:
       API: ${{ matrix.api }}
+      IMAGE: ${{ matrix.image }}
       ANDROID_SERIAL: emulator-5554
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
       - uses: actions/download-artifact@v4
         with:
           name: android-debug-${{ github.sha }}
           path: apk
       - uses: android-actions/setup-android@v3
         with:
+          cmdline-tools-version: '17093898'
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
       - name: Verify APK and enable hosted acceleration
@@ -81,7 +92,7 @@ jobs:
       - name: Boot disposable emulator and verify home
         timeout-minutes: 20
         run: |
-          image="system-images;android-${API};google_apis;x86_64"
+          image="system-images;android-${IMAGE};google_apis;x86_64"
           sdkmanager "platform-tools" "emulator" "$image"
           echo no | avdmanager create avd -n test -k "$image" -d pixel_5
           "$ANDROID_HOME/emulator/emulator" -avd test -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none &
