@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Latilume</string>
+    <string name="local">Local only</string>
+    <string name="privacy">Nothing is shared with other devices.</string>
+    <string name="memory">Memory</string>
+    <string name="storage">Device storage</string>
+    <string name="unavailable">Unavailable</string>
+    <string name="refresh">Refresh</string>
+    <string name="updated">Updated at %1$s</string>
+    <string name="show_name">Show system name</string>
+    <string name="space">%1$s available of %2$s</string>
+</resources>

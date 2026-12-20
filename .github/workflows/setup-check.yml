@@ -1,0 +1,34 @@
+name: Latilume setup
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+permissions:
+  contents: read
+jobs:
+  repository:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify project files and repository rules
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in README.md AGENTS.md docs/DEV-STATE.md docs/verification/README.md docs/verification/v0.1.0.md .gitignore; do
+            test -s "$f"
+          done
+          grep -q 'Target v' docs/DEV-STATE.md
+          for private in Latilume-Roadmap.md .agents/skills/latilume-resume/SKILL.md; do
+            git check-ignore -q "$private"
+          done
+          for path in desktop/node_modules/file.js desktop/dist/index.html backend/target/debug/app android/app/build/out.apk .env signing.jks; do
+            git check-ignore -q "$path"
+          done
+          if git ls-files | grep -E '(^|/)(node_modules|target|dist|build|\.gradle)/|(^|/)(\.env|local\.properties)$|\.(jks|keystore|p12|pem|key)$'; then
+            echo "Unexpected generated files or credentials are tracked."
+            exit 1
+          fi

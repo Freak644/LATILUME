@@ -1,0 +1,16 @@
+<resources>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowBackground">@color/page</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:statusBarColor">@color/page</item>
+        <item name="android:navigationBarColor">@color/page</item>
+    </style>
+    <color name="page">#F2F5F6</color>
+    <color name="card">#FFFFFF</color>
+    <color name="ink">#152E39</color>
+    <color name="accent">#006B5C</color>
+    <color name="navy">#123545</color>
+    <color name="mint">#86F2CE</color>
+</resources>

@@ -1,0 +1,90 @@
+name: Android
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.4.1'
+      - name: Install Android platform and build tools
+        run: sdkmanager "platforms;android-37" "build-tools;36.0.0" "platform-tools"
+      - name: Build and check debug APK
+        run: gradle -p android --stacktrace :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - name: Check permissions and record digest
+        run: |
+          mkdir apk
+          cp android/app/build/outputs/apk/debug/app-debug.apk apk/
+          cd apk
+          permissions=$(apkanalyzer manifest permissions app-debug.apk)
+          test -z "$permissions"
+          sha256sum app-debug.apk > SHA256SUMS
+          echo "$GITHUB_SHA" > commit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-debug-${{ github.sha }}
+          path: apk/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-reports-${{ github.sha }}
+          path: android/app/build/reports/
+          retention-days: 14
+  emulator:
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30, 37]
+    env:
+      API: ${{ matrix.api }}
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: android-debug-${{ github.sha }}
+          path: apk
+      - name: Verify APK and enable hosted acceleration
+        run: |
+          (cd apk && sha256sum -c SHA256SUMS && test "$(cat commit.txt)" = "$GITHUB_SHA")
+          sudo chmod 666 /dev/kvm
+      - name: Boot disposable emulator and verify home
+        timeout-minutes: 20
+        run: |
+          image="system-images;android-${API};google_apis;x86_64"
+          sdkmanager "platform-tools" "emulator" "$image"
+          echo no | avdmanager create avd -n test -k "$image" -d pixel_5
+          "$ANDROID_HOME/emulator/emulator" -avd test -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-back none &
+          trap 'adb emu kill || true' EXIT
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until adb shell getprop sys.boot_completed | grep -q 1; do sleep 3; done'
+          adb shell wm dismiss-keyguard
+          python3 scripts/android-smoke.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emulator-${{ matrix.api }}-${{ github.sha }}
+          path: evidence/
+          retention-days: 14
