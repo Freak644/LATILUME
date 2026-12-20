@@ -54,6 +54,13 @@ def tap(node):
     shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
 
+def rotate(value):
+    # Android releases expose different WindowManager verbs. Verify the
+    # resulting orientation in home() even if the command returned success.
+    shell("settings", "put", "system", "user_rotation", value)
+    shell(f"wm user-rotation lock {value} || wm set-user-rotation lock {value}")
+
+
 def launch():
     result = shell("am", "start", "-W", "-n", package + "/.MainActivity")
     assert "Status: ok" in result
@@ -65,11 +72,10 @@ out.mkdir(exist_ok=True)
 assert shell("getprop", "ro.kernel.qemu").strip() == "1"
 assert shell("getprop", "ro.build.version.sdk").strip() == os.environ["API"]
 assert "Success" in adb("install", "apk/app-debug.apk")
-rotation_command = "set-user-rotation" if "set-user-rotation" in shell("wm", "help") else "user-rotation"
 shell("wm", "size", "1080x2200")
 shell("wm", "density", "360")
 shell("settings", "put", "system", "accelerometer_rotation", "0")
-shell("wm", rotation_command, "lock", "0")
+rotate("0")
 time.sleep(3)
 shell("am", "force-stop", package)
 start = time.monotonic()
@@ -96,10 +102,10 @@ shell("input", "keyevent", "KEYCODE_HOME")
 shell("am", "force-stop", package)
 launch()
 home()
-shell("wm", rotation_command, "lock", "1")
+rotate("1")
 time.sleep(2)
 home(landscape=True)
-shell("wm", rotation_command, "lock", "0")
+rotate("0")
 home()
 shell("input", "keyevent", "KEYCODE_SLEEP")
 time.sleep(2)
