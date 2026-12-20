@@ -9,7 +9,7 @@ sway -c /dev/null &
 compositor=$!
 trap 'kill "$compositor" 2>/dev/null || true' EXIT
 export WAYLAND_DISPLAY=wayland-1
-for attempt in {1..40}; do
+for _ in {1..40}; do
   for socket in "$XDG_RUNTIME_DIR"/wayland-*; do
     if [[ -S "$socket" ]]; then
       export WAYLAND_DISPLAY="${socket##*/}"
@@ -21,7 +21,7 @@ done
 test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
 latilume &
 app=$!
-for attempt in {1..20}; do
+for _ in {1..20}; do
   sleep 1
   kill -0 "$app"
   grim "$XDG_RUNTIME_DIR/home.png"

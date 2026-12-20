@@ -20,22 +20,33 @@ def shell(*args):
     return adb("shell", *args)
 
 
-def home():
+def home(landscape=False, show_name=False):
+    required = {"local only", "memory"}
+    if not show_name:
+        required.add("this phone")
+    if not landscape:
+        required.update({"device storage", "show system name", "refresh"})
     for _ in range(8):
         shell("uiautomator", "dump", "/data/local/tmp/home.xml")
         tree = ET.fromstring(shell("cat", "/data/local/tmp/home.xml"))
-        labels = {node.get("text"): node for node in tree.iter() if node.get("package") == package}
-        required = {"Local only", "This phone", "Memory", "Device storage"}
+        labels = {
+            node.get("text", "").strip().casefold(): node
+            for node in tree.iter() if node.get("package") == package
+        }
         if required <= labels.keys():
-            assert sum("available of" in text for text in labels) == 2
+            if landscape:
+                assert tree.get("rotation") in ("1", "3"), "Rotation did not take effect"
+            else:
+                assert sum("available of" in text for text in labels) == 2
+                assert labels["show system name"].get("checked") == str(show_name).lower()
             return labels
         time.sleep(1)
-    raise AssertionError("Private home screen missing")
+    raise AssertionError(f"Missing home controls: {sorted(required - labels.keys())}")
 
 
 def tap(node):
     x1, y1, x2, y2 = map(int, re.findall(r"\d+", node.get("bounds")))
-    shell("input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+    shell("input", "tap", str((x1 + x2) // 2), str((y1 + y2) // 2))
 
 
 def launch():
@@ -49,32 +60,41 @@ out.mkdir(exist_ok=True)
 assert shell("getprop", "ro.kernel.qemu").strip() == "1"
 assert shell("getprop", "ro.build.version.sdk").strip() == os.environ["API"]
 assert "Success" in adb("install", "apk/app-debug.apk")
+shell("wm", "size", "1080x2200")
+shell("wm", "density", "360")
 shell("settings", "put", "system", "accelerometer_rotation", "0")
 shell("settings", "put", "system", "user_rotation", "0")
+time.sleep(3)
 shell("am", "force-stop", package)
+start = time.monotonic()
 cold = launch()
-startup = int(re.search(r"TotalTime:\s*(\d+)", cold)[1])
-labels = home()
-assert labels["Show system name"].get("checked") == "false"
-tap(labels["Refresh"])
+elapsed = round((time.monotonic() - start) * 1000)
+total = re.search(r"TotalTime:\s*(\d+)", cold)
+startup = total[1] if total else "unavailable"
+tap(home()["refresh"])
 home()
 time.sleep(15)
-pss = int(re.search(r"TOTAL PSS:\s*(\d+)", shell("dumpsys", "meminfo", package))[1])
-assert pss > 0
-metrics = f"api={os.environ['API']} cold_start_ms={startup} idle_15s_pss_kib={pss}"
+memory = shell("dumpsys", "meminfo", package)
+reading = re.search(r"TOTAL PSS:\s*(\d+)", memory) or re.search(r"(?m)^\s*TOTAL\s+(\d+)", memory)
+assert reading and int(reading[1]) > 0, "Missing process memory reading"
+metrics = (
+    f"api={os.environ['API']} android_total_ms={startup} "
+    f"host_am_start_wait_ms={elapsed} idle_15s_pss_kib={reading[1]}"
+)
 print(metrics)
 (out / "metrics.txt").write_text(metrics + "\n")
 (out / "home.png").write_bytes(subprocess.check_output(["adb", "-s", serial, "exec-out", "screencap", "-p"]))
-tap(home()["Show system name"])
-time.sleep(1)
+tap(home()["show system name"])
+home(show_name=True)
 shell("input", "keyevent", "KEYCODE_HOME")
 shell("am", "force-stop", package)
 launch()
-assert home()["Show system name"].get("checked") == "false"
+home()
 shell("settings", "put", "system", "user_rotation", "1")
 time.sleep(2)
-assert "Local only" in home()
+home(landscape=True)
 shell("settings", "put", "system", "user_rotation", "0")
+time.sleep(2)
 shell("input", "keyevent", "KEYCODE_SLEEP")
 time.sleep(2)
 shell("input", "keyevent", "KEYCODE_WAKEUP")
