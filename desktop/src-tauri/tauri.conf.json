@@ -1,0 +1,25 @@
+{
+  "productName": "Latilume",
+  "version": "0.1.0",
+  "identifier": "org.latilume.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev -- --port 1420 --strictPort",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      { "title": "Latilume", "width": 820, "height": 600, "minWidth": 380, "minHeight": 470 }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["deb"],
+    "category": "Utility",
+    "icon": ["icons/128x128.png", "icons/icon.png"]
+  }
+}

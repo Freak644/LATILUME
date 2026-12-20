@@ -1,0 +1,54 @@
+:root {
+  color-scheme: light dark;
+  --page: #f2f5f6;
+  --card: white;
+  --ink: #152e39;
+  --muted: #476170;
+  --accent: #006b5c;
+  --track: #d9e7e7;
+  --mint: #86f2ce;
+  font: 16px/1.5 system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--page);
+  accent-color: var(--accent);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0b1b24;
+    --card: #18313d;
+    --ink: #f0f7fa;
+    --muted: #c4d8df;
+    --accent: var(--mint);
+    --track: #344e5c;
+  }
+}
+main { max-width: 860px; margin: auto; padding: clamp(18px, 4vw, 42px); }
+header, footer, label { display: flex; align-items: center; gap: 12px; }
+header { margin-bottom: 24px; font-size: 1.45rem; font-weight: 700; letter-spacing: -.04em; }
+.identity, article { border-radius: 22px; padding: 24px; }
+.identity { background: #123545; color: white; }
+strong { color: var(--mint); }
+strong::before {
+  content: ''; display: inline-block; width: 9px; height: 9px;
+  background: currentColor; border-radius: 50%; margin: 0 9px 1px 0;
+}
+h1 { font-size: 2rem; margin: 8px 0 2px; overflow-wrap: anywhere; letter-spacing: -.025em; }
+p, h2 { margin: 0; }
+h2 { font-size: 1.2rem; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(255px, 100%), 1fr)); gap: 16px; margin: 18px 0; }
+article { background: var(--card); }
+article p { color: var(--muted); margin-top: 8px; }
+progress { appearance: none; width: 100%; height: 10px; margin-top: 20px; border: 0; }
+progress::-webkit-progress-bar { background: var(--track); border-radius: 8px; }
+progress::-webkit-progress-value { background: var(--accent); border-radius: 8px; }
+footer { flex-wrap: wrap; }
+label { margin-right: auto; cursor: pointer; min-height: 44px; gap: 8px; }
+input { width: 18px; height: 18px; }
+span { font-size: .87rem; color: var(--muted); }
+button {
+  font: inherit; background: var(--accent); color: var(--card); border: none;
+  border-radius: 12px; padding: 10px 20px; font-weight: 600; cursor: pointer;
+}
+button:hover { filter: brightness(1.12); }
+button:disabled { opacity: .6; }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }

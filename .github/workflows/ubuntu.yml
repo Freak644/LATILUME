@@ -1,0 +1,76 @@
+name: Ubuntu
+on:
+  push:
+    branches: [dev]
+  pull_request:
+    branches: [dev]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check for exposed secrets in the checked-out files
+        run: docker run --rm -v "$PWD:/src:ro" ghcr.io/gitleaks/gitleaks:v8.24.3 dir /src --redact --no-banner
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      - run: cargo audit --file desktop/src-tauri/Cargo.lock
+      - run: npm --prefix desktop audit --audit-level=high
+      - run: shellcheck scripts/wayland-smoke.sh
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      - name: Install build and isolated display dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf sway grim tesseract-ocr dbus-x11
+      - name: Check the frontend and Rust commands
+        working-directory: desktop
+        run: |
+          npm ci
+          npm test
+          npm run build
+          cd src-tauri
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Package and install
+        run: |
+          npm --prefix desktop run tauri -- build --bundles deb
+          mkdir evidence
+          cp desktop/src-tauri/target/release/bundle/deb/*.deb evidence/
+          (cd evidence && sha256sum *.deb > SHA256SUMS && echo "$GITHUB_SHA" > commit.txt)
+          sudo apt-get install -y ./evidence/*.deb
+      - name: Verify installed CLI, isolation and private home on Wayland
+        run: |
+          python3 tests/two_agents.py /usr/bin/latilume
+          timeout 90 dbus-run-session -- bash scripts/wayland-smoke.sh
+          sudo apt-get remove -y latilume
+          test ! -e /usr/bin/latilume
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ubuntu-amd64-${{ github.sha }}
+          path: evidence/
+          retention-days: 14
+          if-no-files-found: error

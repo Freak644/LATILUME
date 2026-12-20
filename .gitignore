@@ -6,7 +6,7 @@ node_modules/
 dist/
 .cache/
 .vite/
-src-tauri/gen/
+**/src-tauri/gen/
 *.tsbuildinfo
 .gradle/
 .kotlin/
