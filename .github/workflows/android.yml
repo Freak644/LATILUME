@@ -23,6 +23,9 @@ jobs:
         with:
           gradle-version: '9.4.1'
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - name: Install Android platform and build tools
         run: sdkmanager "platforms;android-37" "build-tools;36.0.0" "platform-tools"
       - name: Build and check debug APK
@@ -68,6 +71,9 @@ jobs:
           name: android-debug-${{ github.sha }}
           path: apk
       - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
       - name: Verify APK and enable hosted acceleration
         run: |
           (cd apk && sha256sum -c SHA256SUMS && test "$(cat commit.txt)" = "$GITHUB_SHA")
