@@ -27,21 +27,26 @@ def home(landscape=False, show_name=False):
     if not landscape:
         required.update({"device storage", "show system name", "refresh"})
     for _ in range(8):
-        shell("uiautomator", "dump", "/data/local/tmp/home.xml")
-        tree = ET.fromstring(shell("cat", "/data/local/tmp/home.xml"))
+        path = f"/data/local/tmp/latilume-{time.monotonic_ns()}.xml"
+        shell("uiautomator", "dump", path)
+        if not shell(f"test -s {path} && echo ready || true").strip():
+            time.sleep(1)
+            continue
+        tree = ET.fromstring(shell("cat", path))
+        if tree.get("rotation") not in (("1", "3") if landscape else ("0", "2")):
+            time.sleep(1)
+            continue
         labels = {
             node.get("text", "").strip().casefold(): node
             for node in tree.iter() if node.get("package") == package
         }
         if required <= labels.keys():
-            if landscape:
-                assert tree.get("rotation") in ("1", "3"), "Rotation did not take effect"
-            else:
+            if not landscape:
                 assert sum("available of" in text for text in labels) == 2
                 assert labels["show system name"].get("checked") == str(show_name).lower()
             return labels
         time.sleep(1)
-    raise AssertionError(f"Missing home controls: {sorted(required - labels.keys())}")
+    raise AssertionError(f"Home did not settle with required controls (landscape={landscape})")
 
 
 def tap(node):
@@ -60,10 +65,11 @@ out.mkdir(exist_ok=True)
 assert shell("getprop", "ro.kernel.qemu").strip() == "1"
 assert shell("getprop", "ro.build.version.sdk").strip() == os.environ["API"]
 assert "Success" in adb("install", "apk/app-debug.apk")
+rotation_command = "set-user-rotation" if "set-user-rotation" in shell("wm", "help") else "user-rotation"
 shell("wm", "size", "1080x2200")
 shell("wm", "density", "360")
 shell("settings", "put", "system", "accelerometer_rotation", "0")
-shell("settings", "put", "system", "user_rotation", "0")
+shell("wm", rotation_command, "lock", "0")
 time.sleep(3)
 shell("am", "force-stop", package)
 start = time.monotonic()
@@ -90,11 +96,11 @@ shell("input", "keyevent", "KEYCODE_HOME")
 shell("am", "force-stop", package)
 launch()
 home()
-shell("settings", "put", "system", "user_rotation", "1")
+shell("wm", rotation_command, "lock", "1")
 time.sleep(2)
 home(landscape=True)
-shell("settings", "put", "system", "user_rotation", "0")
-time.sleep(2)
+shell("wm", rotation_command, "lock", "0")
+home()
 shell("input", "keyevent", "KEYCODE_SLEEP")
 time.sleep(2)
 shell("input", "keyevent", "KEYCODE_WAKEUP")
