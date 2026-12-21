@@ -5,6 +5,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class HomeTest {
+    @Test fun countdownStaysStableBetweenAnnouncements() {
+        assertEquals(120, countdownUpperBound(120))
+        assertEquals(120, countdownUpperBound(116))
+        assertEquals(115, countdownUpperBound(115))
+        assertEquals(5, countdownUpperBound(1))
+        assertEquals(0, countdownUpperBound(0))
+    }
+
     @Test fun privateByDefault() {
         var read = false
         val name = deviceName(false) { read = true; "Fixture" }

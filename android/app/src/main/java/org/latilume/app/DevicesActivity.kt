@@ -147,7 +147,10 @@ class DevicesActivity : Activity() {
         val notice = data.getString("notice")
         if (status.text.toString() != notice) status.text = notice
         countdown.visibility = if (seconds > 0) View.VISIBLE else View.GONE
-        if (seconds > 0) countdown.text = getString(R.string.expires, seconds)
+        if (seconds > 0) {
+            val text = getString(R.string.expires, countdownUpperBound(seconds))
+            if (countdown.text.toString() != text) countdown.text = text
+        }
 
         // Keep the keyboard, input contents and focus across polling ticks.
         pending?.remove("seconds")

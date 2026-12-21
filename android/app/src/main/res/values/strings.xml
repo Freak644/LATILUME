@@ -21,7 +21,7 @@
     <string name="local_role">%1$s · %2$s</string>
     <string name="open_pairing">Open pairing</string>
     <string name="cancel_pairing">Cancel pairing</string>
-    <string name="expires">Pairing closes in %1$d s</string>
+    <string name="expires">Pairing closes within %1$d s</string>
     <string name="find_hosts">Find hosts</string>
     <string name="connect_hint">Open pairing on the host before the first connection.</string>
     <string name="address_hint">Host IPv4 address</string>

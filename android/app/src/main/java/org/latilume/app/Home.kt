@@ -22,3 +22,8 @@ fun deviceName(allowed: Boolean, read: () -> String?): String {
     } else null
     return name ?: "This phone"
 }
+
+// Keep accessibility text stable between five-second milestones. The LAN
+// engine enforces the real deadline independently of this display value.
+fun countdownUpperBound(seconds: Int): Int =
+    if (seconds <= 0) 0 else ((seconds + 4) / 5) * 5
