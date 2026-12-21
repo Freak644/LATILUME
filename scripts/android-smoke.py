@@ -90,6 +90,8 @@ def devices(*required):
         for node in nodes:
             if node.get("class") == "android.widget.EditText":
                 labels["field"] = node
+            if node.get("class") == "android.widget.Spinner":
+                labels["network selector"] = node
         if set(required) <= labels.keys():
             return labels
         time.sleep(1)
@@ -108,14 +110,27 @@ def type_in(field, value):
     )
 
 
+def forwarded_host():
+    # Console redir targets the virtual Ethernet guest. Outbound pairing
+    # also works on Wi-Fi, so successful pairing alone cannot verify this.
+    ethernet = "10.0.2.15"
+    controls = devices("host")
+    if ethernet not in controls:
+        tap(controls["network selector"])
+        tap(devices(ethernet)[ethernet])
+    tap(devices("host", ethernet)["host"])
+    devices("host · " + ethernet, "allow hosting")
+
+
 def hosting(control):
     tap(devices("stop lan")["stop lan"])
-    tap(devices("host")["host"])
+    forwarded_host()
     tap(devices("allow hosting")["allow hosting"])
     tap(devices("allow session")["allow session"])
     devices("lan hosting · ready")
-    adb("emu", "redir", "add", "tcp:42562:42561")
-    adb("emu", "redir", "add", "tcp:18081:18080")
+    for rule in ("tcp:42562:42561", "tcp:18081:18080"):
+        result = adb("emu", "redir", "add", rule)
+        assert "KO:" not in result, "Emulator console rejected TCP redirection"
     control.sendall(b"S")
     assert control.recv(5, socket.MSG_WAITALL) == b"alive"
     devices("lan hosting · running")
@@ -218,6 +233,14 @@ out = Path("evidence")
 out.mkdir(exist_ok=True)
 assert shell("getprop", "ro.kernel.qemu").strip() == "1"
 assert shell("getprop", "ro.build.version.sdk").strip() == os.environ["API"]
+# Only on the disposable emulator, before launch or any pairing.
+shell("svc", "wifi", "disable")
+for _ in range(30):
+    if "10.0.2.15/" in shell("ip", "-4", "addr", "show"):
+        break
+    time.sleep(1)
+else:
+    raise AssertionError("Emulator console redirection requires guest Ethernet")
 assert "Success" in adb("install", "apk/app-debug.apk")
 shell("wm", "size", "1080x2200")
 shell("wm", "density", "360")
