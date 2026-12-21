@@ -1,6 +1,9 @@
 package org.latilume.app
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.app.NotificationManager
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Build
@@ -22,7 +25,8 @@ import android.widget.TextView
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
-private object Pairing {
+internal object Pairing {
+    val worker = Executors.newSingleThreadExecutor()
     init { System.loadLibrary("latilume_lan") }
 
     @JvmStatic external fun execute(directory: String, action: String, argument: String): String
@@ -32,7 +36,7 @@ class DevicesActivity : Activity() {
     companion object {
         private const val LAN = "android.permission.ACCESS_LOCAL_NETWORK"
         // Serialize shutdown and startup across activity recreation.
-        private val worker = Executors.newSingleThreadExecutor()
+        private val worker = Pairing.worker
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -111,8 +115,42 @@ class DevicesActivity : Activity() {
         controls.removeAllViews()
         shape = ""
         val directory = noBackupFilesDir.path
-        worker.execute { runCatching { Pairing.execute(directory, "stop", "") } }
+        worker.execute { runCatching { Pairing.execute(directory, "leave", "") } }
         super.onStop()
+    }
+
+    private fun allowHosting(id: String) {
+        val info = android.app.ActivityManager.MemoryInfo()
+        getSystemService(android.app.ActivityManager::class.java)!!.getMemoryInfo(info)
+        if (info.lowMemory || info.availMem < 4_000_000L) {
+            AlertDialog.Builder(this).setMessage("Low memory. Free space in RAM before enabling hosting.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            status.text = "Enable notifications, then choose Allow hosting again."
+            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
+            return
+        }
+        val manager = getSystemService(NotificationManager::class.java)!!
+        if (!manager.areNotificationsEnabled() ||
+            manager.getNotificationChannel("hosting")?.importance == NotificationManager.IMPORTANCE_NONE) {
+            AlertDialog.Builder(this).setMessage("Enable LAN hosting notifications in Settings first.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Allow hosting for ${id.take(12)}?")
+            .setMessage("This controller can start and stop one HTML page at a time. Anyone on this subnet can read it over unencrypted HTTP. The session stays active after you leave. Stop LAN or use the notification to end access.")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Allow session") { _, _ ->
+                try {
+                    startForegroundService(Intent(this, HostingService::class.java).putExtra("peer", id))
+                } catch (_: RuntimeException) {
+                    status.text = "Hosting unavailable. Check permissions and retry."
+                }
+            }.show()
     }
 
     private fun permitted() = Build.VERSION.SDK_INT < 37 ||
@@ -185,7 +223,15 @@ class DevicesActivity : Activity() {
         } else {
             controls.label(getString(R.string.local_role, role, data.getString("local")), true)
             button(getString(R.string.stop_lan)) { command("stop") }
-            if (pending != null) {
+            val hosting = data.optJSONObject("hosting")
+            if (hosting != null) {
+                controls.label("LAN hosting · ${hosting.getString("health")}", true)
+                if (!hosting.isNull("url")) controls.label(hosting.getString("url"))
+                controls.label("Requests served · ${hosting.getInt("hits")}")
+                controls.label("Stop LAN ends the hosting grant and clears the page.")
+                val logs = hosting.getJSONArray("logs")
+                for (i in 0 until logs.length()) controls.label(logs.getString(i))
+            } else if (pending != null) {
                 pairing(pending)
             } else {
                 if (role != "Controller") {
@@ -205,6 +251,9 @@ class DevicesActivity : Activity() {
             controls.label(getString(R.string.peer, id.take(12), ip))
             address?.let { input ->
                 button(getString(R.string.use_address)) { input.setText(ip) }
+            }
+            if ((role == "Host" || role == "Hybrid") && pending == null && data.isNull("hosting") && allowed) {
+                button("Allow hosting") { allowHosting(id) }
             }
             button(getString(R.string.revoke)) { command("revoke", id) }
         }

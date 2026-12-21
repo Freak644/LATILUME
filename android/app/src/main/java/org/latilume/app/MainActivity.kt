@@ -105,7 +105,7 @@ class MainActivity : Activity() {
             setOnClickListener { startActivity(Intent(this@MainActivity, DevicesActivity::class.java)) }
         })
         val hero = page.card(R.color.navy)
-        hero.label(15, true).apply {
+        val privacyTitle = hero.label(15, true).apply {
             setTextColor(getColor(R.color.mint))
             setText(R.string.local)
         }
@@ -113,7 +113,7 @@ class MainActivity : Activity() {
             setTextColor(Color.WHITE)
             setPadding(0, dp(8), 0, dp(4))
         }
-        hero.label(15).apply {
+        val privacyText = hero.label(15).apply {
             setTextColor(Color.WHITE)
             setText(R.string.privacy)
         }
@@ -139,6 +139,13 @@ class MainActivity : Activity() {
         }
         visibleName = showName.isChecked
         refresh = {
+            if (HostingService.enabled) {
+                privacyTitle.text = "LAN hosting enabled"
+                privacyText.text = "Open Devices or the notification to stop hosting."
+            } else {
+                privacyTitle.setText(R.string.local)
+                privacyText.setText(R.string.privacy)
+            }
             updateName()
             memory.update(capacity {
                 val info = ActivityManager.MemoryInfo()

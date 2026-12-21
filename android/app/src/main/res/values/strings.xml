@@ -10,7 +10,7 @@
     <string name="show_name">Show system name</string>
     <string name="space">%1$s available of %2$s</string>
     <string name="devices">Devices</string>
-    <string name="lan_hint">Only enable access on a network you trust. Pairing shares no resources. Leaving this screen stops LAN access.</string>
+    <string name="lan_hint">Only enable access on a network you trust. Pairing shares no resources. Leaving stops LAN unless you grant a hosting session.</string>
     <string name="lan_disabled">LAN access is off.</string>
     <string name="allow_lan">Allow local network access</string>
     <string name="lan_denied">Access is off. You can change it in app permissions.</string>

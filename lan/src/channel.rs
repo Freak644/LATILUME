@@ -1,5 +1,5 @@
 //! Noise XX with a short authentication string checked out of band.
-//! Fixed, bounded frames carry only handshake and trust decisions.
+//! Bounded records for trust decisions and explicitly granted hosting.
 use super::{Result, FAILED};
 use snow::{Builder, TransportState};
 use std::io::{Read, Write};
@@ -149,5 +149,36 @@ impl Channel {
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
             _ => Err(FAILED),
         }
+    }
+}
+
+// One authenticated Noise record per bounded hosting request or reply.
+impl Channel {
+    pub fn send_data(&mut self, data: &[u8]) -> Result<()> {
+        if data.len() > 60_000 {
+            return Err("Page too large.");
+        }
+        let mut buf = vec![0; data.len() + 16];
+        let n = self
+            .transport
+            .write_message(data, &mut buf)
+            .map_err(|_| FAILED)?;
+        write(&mut self.stream, &buf[..n])
+    }
+
+    pub fn data(&mut self) -> Result<Vec<u8>> {
+        let mut buf = vec![0; 60016];
+        let n = frame(
+            &mut self.stream,
+            &mut buf,
+            Instant::now() + Duration::from_secs(3),
+        )?;
+        let mut out = vec![0; n];
+        let size = self
+            .transport
+            .read_message(&buf[..n], &mut out)
+            .map_err(|_| FAILED)?;
+        out.truncate(size);
+        Ok(out)
     }
 }

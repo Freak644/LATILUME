@@ -77,3 +77,6 @@ header button { margin-left: auto; font-size: 1rem; }
 .planner dd { text-align: right; margin: 0; font-weight: 600; overflow-wrap: anywhere; }
 .planner label { display: grid; margin: 0; gap: 4px; }
 .planner input { font: inherit; color: inherit; background: var(--page); border: 1px solid var(--muted); border-radius: 10px; padding: 10px; width: auto; min-width: 0; height: auto; }
+.hosting label { flex-wrap: wrap; }
+.hosting input[type=file] { max-width: min(100%, 310px); box-sizing: border-box; }
+.hosting section { background: var(--page); border-radius: 12px; padding: 14px; margin-bottom: 10px; overflow-wrap: anywhere; }

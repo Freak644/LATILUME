@@ -3,6 +3,7 @@
 #[cfg(target_os = "android")]
 mod android;
 mod channel;
+mod hosting;
 mod network;
 pub mod planner;
 mod store;
@@ -60,6 +61,7 @@ struct Pending {
 }
 
 pub struct Agent {
+    hosting: hosting::Hosting,
     store: Store,
     keys: Keys,
     net: Option<Net>,
@@ -77,6 +79,7 @@ impl Agent {
     pub fn open(path: &Path) -> Result<Self> {
         let (store, keys) = Store::load(path)?;
         Ok(Self {
+            hosting: Default::default(),
             store,
             keys,
             net: None,
@@ -92,6 +95,7 @@ impl Agent {
     }
 
     fn stop(&mut self) {
+        self.hosting = Default::default();
         self.listener = None;
         self.responder = None;
         self.search = None;
@@ -199,6 +203,7 @@ impl Agent {
     fn respond(&mut self, socket: std::net::TcpStream, ip: Ipv4Addr) -> Result<()> {
         let mut channel = Channel::open(socket, &self.keys.secret, false)?;
         match channel.receive()? {
+            hosting::SITE => return self.receive_site(channel),
             PAIR => {
                 self.invite
                     .take()
@@ -279,6 +284,13 @@ impl Agent {
     fn apply(&mut self, action: &str, arg: &str) -> Result<()> {
         match action {
             "tick" => self.tick(),
+            "leave" if self.hosting.owner.is_some() => Ok(()),
+            "leave" => {
+                self.stop();
+                Ok(())
+            }
+            "grant" => self.grant(arg),
+            "invite" if self.hosting.owner.is_some() => Err("End hosting before pairing."),
             "stop" => {
                 self.stop();
                 Ok(())
@@ -297,6 +309,14 @@ impl Agent {
                 }
                 self.pending = None;
                 self.invite = None;
+                if self
+                    .keys
+                    .peers
+                    .iter()
+                    .any(|p| p.id() == arg && self.hosting.owner == Some(p.key))
+                {
+                    self.stop();
+                }
                 self.store.update(&mut self.keys, peers)?;
                 self.notice = "Device trust revoked.";
                 Ok(())
@@ -336,6 +356,11 @@ impl Agent {
             self.stop();
             self.notice = "Network changed. Choose a network again.";
         }
+        if action == "site" {
+            return self
+                .site_command(arg)
+                .unwrap_or_else(|e| json!({"error":e}));
+        }
         if let Err(e) = self.apply(action, arg) {
             self.notice = e;
         }
@@ -352,7 +377,11 @@ impl Agent {
             .iter()
             .map(|p| json!({"id":p.id(),"address":p.address}))
             .collect();
-        json!({"role":self.role.label(),"local":self.net.map(|n|n.ip),
+        let hosting = self
+            .hosting
+            .owner
+            .and_then(|_| self.net.map(|net| self.hosting.report(net.ip)));
+        json!({"hosting":hosting,"role":self.role.label(),"local":self.net.map(|n|n.ip),
               "interfaces":nets.iter().map(|n|n.ip).collect::<Vec<_>>(),
               "notice":self.notice,"nearby":self.nearby,"trusted":trusted,
               "invite":self.invite.map(seconds),"pending":pending})
