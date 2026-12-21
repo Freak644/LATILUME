@@ -2,6 +2,7 @@ package org.latilume.app
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
@@ -98,6 +99,11 @@ class MainActivity : Activity() {
             setPadding(dp(10), 0, 0, 0)
             setText(R.string.app_name)
         }
+        brand.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        brand.addView(Button(this).apply {
+            setText(R.string.devices)
+            setOnClickListener { startActivity(Intent(this@MainActivity, DevicesActivity::class.java)) }
+        })
         val hero = page.card(R.color.navy)
         hero.label(15, true).apply {
             setTextColor(getColor(R.color.mint))

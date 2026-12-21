@@ -52,3 +52,21 @@ button {
 button:hover { filter: brightness(1.12); }
 button:disabled { opacity: .6; }
 :focus-visible { outline: 3px solid var(--accent); outline-offset: 4px; }
+header button { margin-left: auto; font-size: 1rem; }
+.devices fieldset { padding: 0; border: 0; margin: 0; min-width: 0; }
+.devices article { margin-top: 16px; }
+.devices h2 + p { margin-bottom: 12px; }
+.devices .identity button { color: #123545; background: var(--mint); }
+.devices .row, .roles { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 12px 0; }
+.roles { align-items: stretch; }
+.roles button { flex: 1 1 150px; text-align: left; padding: 14px; }
+.roles small { display: block; margin-top: 4px; font-weight: 400; line-height: 1.4; }
+.devices input, select {
+  font: inherit; color: var(--ink); background: var(--page); border: 1px solid var(--muted);
+  border-radius: 10px; padding: 10px; width: auto; min-width: 0; height: auto; margin: 0;
+}
+.devices input { flex: 1; min-width: min(170px, 100%); }
+.devices .secondary { color: var(--ink); background: var(--track); }
+.peer { border-top: 1px solid var(--track); padding-top: 12px; }
+.peer div { margin-right: auto; }
+.pair-code { font-size: 2rem; font-weight: 700; letter-spacing: .2em; color: var(--accent); }

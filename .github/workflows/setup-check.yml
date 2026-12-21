@@ -21,7 +21,10 @@ jobs:
           for f in README.md AGENTS.md docs/DEV-STATE.md docs/verification/README.md docs/verification/v0.1.0.md .gitignore; do
             test -s "$f"
           done
-          grep -q 'Target v' docs/DEV-STATE.md
+          target=$(sed -nE 's/^- Target (v[0-9]+\.[0-9]+\.[0-9]+) .*/\1/p' docs/DEV-STATE.md)
+          test -n "$target"
+          test -s "docs/verification/$target.md"
+          test "$target" = "v$(node -p 'require("./desktop/package.json").version')"
           for private in Latilume-Roadmap.md .agents/skills/latilume-resume/SKILL.md; do
             git check-ignore -q "$private"
           done

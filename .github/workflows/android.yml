@@ -8,7 +8,62 @@ on:
 permissions:
   contents: read
 jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            target: aarch64-linux-android
+            clang: aarch64-linux-android
+          - abi: armeabi-v7a
+            target: armv7-linux-androideabi
+            clang: armv7a-linux-androideabi
+          - abi: x86_64
+            target: x86_64-linux-android
+            clang: x86_64-linux-android
+          - abi: x86
+            target: i686-linux-android
+            clang: i686-linux-android
+    env:
+      ABI: ${{ matrix.abi }}
+      TARGET: ${{ matrix.target }}
+      CLANG: ${{ matrix.clang }}
+      NDK: '28.2.13676358'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: '17093898'
+          packages: platform-tools
+          log-accepted-android-sdk-licenses: false
+      - name: Build the shared LAN library on the hosted runner
+        run: |
+          sdkmanager "ndk;$NDK"
+          tools="$ANDROID_HOME/ndk/$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export RUSTFLAGS="-C linker=$tools/${CLANG}30-clang -C link-arg=-Wl,-z,max-page-size=16384"
+          cargo build --locked --release --manifest-path lan/Cargo.toml --target "$TARGET"
+          mkdir -p "jni/$ABI"
+          cp "lan/target/$TARGET/release/liblatilume_lan.so" "jni/$ABI/"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jni-${{ matrix.abi }}-${{ github.sha }}
+          path: jni/
+          if-no-files-found: error
+          retention-days: 14
   apk:
+    needs: native
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -29,15 +84,23 @@ jobs:
           log-accepted-android-sdk-licenses: false
       - name: Install Android platform and build tools
         run: sdkmanager "platforms;android-37.0" "build-tools;36.0.0" "platform-tools"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: jni-*-${{ github.sha }}
+          merge-multiple: true
+          path: android/app/src/main/jniLibs
       - name: Build and check debug APK
-        run: gradle -p android --stacktrace :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+        run: gradle -p android --continue --stacktrace :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
       - name: Check permissions and record digest
         run: |
           mkdir apk
           cp android/app/build/outputs/apk/debug/app-debug.apk apk/
           cd apk
           permissions=$(apkanalyzer manifest permissions app-debug.apk)
-          test -z "$permissions"
+          diff -u <(printf '%s\n' android.permission.ACCESS_LOCAL_NETWORK android.permission.INTERNET) <(echo "$permissions" | sort)
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            unzip -tq app-debug.apk "lib/$abi/liblatilume_lan.so"
+          done
           sha256sum app-debug.apk > SHA256SUMS
           echo "$GITHUB_SHA" > commit.txt
       - uses: actions/upload-artifact@v4
@@ -85,6 +148,9 @@ jobs:
           cmdline-tools-version: '17093898'
           packages: platform-tools
           log-accepted-android-sdk-licenses: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compile isolated Linux peer
+        run: cargo test --manifest-path lan/Cargo.toml --locked --features emulator-test --no-run
       - name: Verify APK and enable hosted acceleration
         run: |
           (cd apk && sha256sum -c SHA256SUMS && test "$(cat commit.txt)" = "$GITHUB_SHA")

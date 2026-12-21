@@ -21,8 +21,25 @@ jobs:
         with:
           tool: cargo-audit
       - run: cargo audit --file desktop/src-tauri/Cargo.lock
+      - run: cargo audit --file lan/Cargo.lock
       - run: npm --prefix desktop audit --audit-level=high
       - run: shellcheck scripts/wayland-smoke.sh
+  pairing:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: lan
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
   desktop:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -44,7 +61,7 @@ jobs:
       - name: Install build and isolated display dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf sway grim tesseract-ocr dbus-x11
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf sway grim wtype tesseract-ocr dbus-x11
       - name: Check the frontend and Rust commands
         working-directory: desktop
         run: |

@@ -1,7 +1,9 @@
 """Hosted, disposable emulator only. Never collect a phone's UI or logcat."""
 import os
 import re
+import socket
 import subprocess
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -20,6 +22,19 @@ def shell(*args):
     return adb("shell", *args)
 
 
+def screen():
+    # Keep transient UI content on the disposable emulator and in memory only.
+    path = f"/data/local/tmp/latilume-{time.monotonic_ns()}.xml"
+    try:
+        shell("uiautomator", "dump", path)
+        if shell(f"test -s {path} && echo ready || true").strip():
+            return ET.fromstring(shell("cat", path))
+    finally:
+        shell("rm", "-f", path)
+    time.sleep(1)
+    return None
+
+
 def home(landscape=False, show_name=False):
     required = {"local only", "memory"}
     if not show_name:
@@ -27,12 +42,9 @@ def home(landscape=False, show_name=False):
     if not landscape:
         required.update({"device storage", "show system name", "refresh"})
     for _ in range(8):
-        path = f"/data/local/tmp/latilume-{time.monotonic_ns()}.xml"
-        shell("uiautomator", "dump", path)
-        if not shell(f"test -s {path} && echo ready || true").strip():
-            time.sleep(1)
+        tree = screen()
+        if tree is None:
             continue
-        tree = ET.fromstring(shell("cat", path))
         if tree.get("rotation") not in (("1", "3") if landscape else ("0", "2")):
             time.sleep(1)
             continue
@@ -65,6 +77,92 @@ def launch():
     result = shell("am", "start", "-W", "-n", package + "/.MainActivity")
     assert "Status: ok" in result
     return result
+
+
+def devices(*required):
+    for _ in range(8):
+        tree = screen()
+        if tree is None:
+            continue
+        nodes = [node for node in tree.iter() if node.get("package") == package]
+        labels = {node.get("text", "").strip().casefold(): node for node in nodes}
+        for node in nodes:
+            if node.get("class") == "android.widget.EditText":
+                labels["field"] = node
+        if set(required) <= labels.keys():
+            return labels
+        time.sleep(1)
+    raise AssertionError("Missing device controls: " + ", ".join(required))
+
+
+def type_in(field, value):
+    tap(field)
+    # Send only the fixture IPv4 address or a transient numeric code via stdin.
+    # Never put verification digits in command arguments or assertion output.
+    assert re.fullmatch(r"[0-9.]+", value)
+    subprocess.run(
+        ["adb", "-s", serial, "shell", "-T"],
+        input=f"input text {value}\ninput keyevent 66\n".encode(),
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=15,
+    )
+
+
+def pair_on_runner():
+    with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(directory + "/control")
+        listener.listen(1)
+        listener.settimeout(60)
+        proc = subprocess.Popen(
+            ["cargo", "test", "--locked", "--offline", "--manifest-path", "lan/Cargo.toml",
+             "--features", "emulator-test", "--lib", "tests::emulator_peer", "--", "--exact"],
+            env={**os.environ, "PAIRING_FIXTURE": directory},
+        )
+        try:
+            control, _ = listener.accept()
+            with control:
+                control.settimeout(35)
+                assert control.recv(5, socket.MSG_WAITALL) == b"ready"
+                type_in(devices("field")["field"], "10.0.2.2")
+                tap(devices("pair")["pair"])
+                other_code = control.recv(6, socket.MSG_WAITALL).decode()
+                view = devices("field", "confirm")
+                own_code = next(text for text in view if re.fullmatch(r"[0-9]{6}", text))
+                control.sendall(own_code.encode())
+                type_in(view["field"], other_code)
+                tap(devices("confirm")["confirm"])
+                assert control.recv(5, socket.MSG_WAITALL) == b"saved"
+                tap(devices("use address", "revoke")["use address"])
+                tap(devices("reconnect")["reconnect"])
+                assert control.recv(5, socket.MSG_WAITALL) == b"again"
+                tap(devices("revoke")["revoke"])
+                devices("device trust revoked.", "no paired devices yet.")
+            assert proc.wait(timeout=15) == 0
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=10)
+
+
+def exercise_devices():
+    tap(home()["devices"])
+    if int(os.environ["API"]) >= 37:
+        denied = devices("allow local network access", "lan access is off.")
+        assert "host" not in denied
+        shell("input", "keyevent", "KEYCODE_BACK")
+        home()
+        shell("pm", "grant", package, "android.permission.ACCESS_LOCAL_NETWORK")
+        tap(home()["devices"])
+    tap(devices("host", "controller", "hybrid")["host"])
+    tap(devices("open pairing")["open pairing"])
+    tap(devices("cancel pairing")["cancel pairing"])
+    tap(devices("stop lan")["stop lan"])
+    tap(devices("controller")["controller"])
+    pair_on_runner()
+    tap(devices("stop lan")["stop lan"])
+    devices("lan access is off.", "no paired devices yet.")
+    shell("input", "keyevent", "KEYCODE_BACK")
+    home()
+    print("PASS: opt-in roles, pairing with Linux, reconnect, revoke and stop")
 
 
 out = Path("evidence")
@@ -112,4 +210,5 @@ time.sleep(2)
 shell("input", "keyevent", "KEYCODE_WAKEUP")
 shell("wm", "dismiss-keyguard")
 home()
+exercise_devices()
 assert "Success" in adb("uninstall", package)

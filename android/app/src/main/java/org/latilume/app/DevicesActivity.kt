@@ -1,0 +1,238 @@
+package org.latilume.app
+
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.InputFilter
+import android.text.InputType
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.TextView
+import org.json.JSONObject
+import java.util.concurrent.Executors
+
+private object Pairing {
+    init { System.loadLibrary("latilume_lan") }
+
+    @JvmStatic external fun execute(directory: String, action: String, argument: String): String
+}
+
+class DevicesActivity : Activity() {
+    companion object {
+        private const val LAN = "android.permission.ACCESS_LOCAL_NETWORK"
+        // Serialize shutdown and startup across activity recreation.
+        private val worker = Executors.newSingleThreadExecutor()
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var page: LinearLayout
+    private lateinit var status: TextView
+    private lateinit var countdown: TextView
+    private lateinit var controls: LinearLayout
+    private var shape = ""
+    private var active = false
+    private var generation = 0
+    private val poll = Runnable { command("tick") }
+
+    private fun dp(value: Int) = (resources.displayMetrics.density * value).toInt()
+
+    private fun LinearLayout.label(value: String, heading: Boolean = false) =
+        TextView(context).also {
+            it.text = value
+            it.textSize = if (heading) 21f else 16f
+            it.setTextColor(getColor(R.color.ink))
+            if (heading) it.setTypeface(null, Typeface.BOLD)
+            it.setPadding(0, dp(10), 0, dp(6))
+            addView(it)
+        }
+
+    private fun button(value: String, action: () -> Unit) {
+        controls.addView(Button(this).apply {
+            text = value
+            isAllCaps = false
+            setOnClickListener { action() }
+        }, -1, -2)
+    }
+
+    private fun field(hintId: Int) = EditText(this).also {
+        it.setHint(hintId)
+        it.setSingleLine()
+        it.isSaveEnabled = false
+        it.importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        controls.addView(it, -1, -2)
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.setDecorFitsSystemWindows(false)
+        val scroll = ScrollView(this)
+        scroll.setOnApplyWindowInsetsListener { view, insets ->
+            val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            view.setPadding(safe.left, safe.top, safe.right, safe.bottom)
+            insets
+        }
+        page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(18), dp(22), dp(24))
+        }
+        page.label(getString(R.string.devices), true)
+        page.label(getString(R.string.lan_hint))
+        status = page.label(getString(R.string.lan_disabled))
+        status.setTextColor(getColor(R.color.accent))
+        status.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+        countdown = page.label("")
+        controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        page.addView(controls)
+        scroll.addView(page)
+        setContentView(scroll)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        active = true
+        command("tick")
+    }
+
+    override fun onStop() {
+        active = false
+        generation++
+        handler.removeCallbacks(poll)
+        controls.removeAllViews()
+        shape = ""
+        val directory = noBackupFilesDir.path
+        worker.execute { runCatching { Pairing.execute(directory, "stop", "") } }
+        super.onStop()
+    }
+
+    private fun permitted() = Build.VERSION.SDK_INT < 37 ||
+        checkSelfPermission(LAN) == PackageManager.PERMISSION_GRANTED
+
+    private fun command(action: String, argument: String = "") {
+        if (!active) return
+        handler.removeCallbacks(poll)
+        val version = ++generation
+        val directory = noBackupFilesDir.path
+        worker.execute {
+            val result = runCatching {
+                JSONObject(Pairing.execute(directory, action, argument))
+            }.getOrNull()
+            handler.post {
+                if (!active || version != generation) return@post
+                if (result == null || !result.has("role")) {
+                    status.setText(R.string.lan_failure)
+                    return@post
+                }
+                render(result)
+                handler.postDelayed(poll, 650)
+            }
+        }
+    }
+
+    private fun render(data: JSONObject) {
+        val role = data.getString("role")
+        val pending = data.optJSONObject("pending")
+        val seconds = pending?.optInt("seconds") ?: data.optInt("invite")
+        val allowed = permitted()
+        val notice = data.getString("notice")
+        if (status.text.toString() != notice) status.text = notice
+        countdown.visibility = if (seconds > 0) View.VISIBLE else View.GONE
+        if (seconds > 0) countdown.text = getString(R.string.expires, seconds)
+
+        // Keep the keyboard, input contents and focus across polling ticks.
+        pending?.remove("seconds")
+        data.remove("notice")
+        data.put("invite", seconds > 0)
+        val layout = data.toString() + allowed
+        if (shape == layout) return
+        shape = layout
+        controls.removeAllViews()
+        if (pending != null) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        var address: EditText? = null
+        if (role == "Off") {
+            val interfaces = data.getJSONArray("interfaces")
+            when {
+                !allowed -> {
+                    controls.label(getString(R.string.lan_denied))
+                    button(getString(R.string.allow_lan)) { requestPermissions(arrayOf(LAN), 1) }
+                }
+                interfaces.length() == 0 -> controls.label(getString(R.string.no_network))
+                else -> {
+                    val ips = List(interfaces.length()) { interfaces.getString(it) }
+                    val selector = Spinner(this)
+                    selector.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, ips)
+                    controls.addView(selector, -1, dp(52))
+                    controls.label(getString(R.string.role_hint))
+                    for (choice in listOf("Controller", "Host", "Hybrid")) {
+                        button(choice) { command(choice, selector.selectedItem.toString()) }
+                    }
+                }
+            }
+        } else {
+            controls.label(getString(R.string.local_role, role, data.getString("local")), true)
+            button(getString(R.string.stop_lan)) { command("stop") }
+            if (pending != null) {
+                pairing(pending)
+            } else {
+                if (role != "Controller") {
+                    if (seconds > 0) button(getString(R.string.cancel_pairing)) { command("cancel") }
+                    else button(getString(R.string.open_pairing)) { command("invite") }
+                }
+                if (role != "Host") address = controller(data)
+            }
+        }
+        controls.label(getString(R.string.trusted), true)
+        val trusted = data.getJSONArray("trusted")
+        if (trusted.length() == 0) controls.label(getString(R.string.no_peers))
+        for (index in 0 until trusted.length()) {
+            val peer = trusted.getJSONObject(index)
+            val id = peer.getString("id")
+            val ip = peer.getString("address")
+            controls.label(getString(R.string.peer, id.take(12), ip))
+            address?.let { input ->
+                button(getString(R.string.use_address)) { input.setText(ip) }
+            }
+            button(getString(R.string.revoke)) { command("revoke", id) }
+        }
+    }
+
+    private fun controller(data: JSONObject): EditText {
+        controls.label(getString(R.string.connect_hint))
+        button(getString(R.string.find_hosts)) { command("scan") }
+        val input = field(R.string.address_hint)
+        val nearby = data.getJSONArray("nearby")
+        for (i in 0 until nearby.length()) {
+            val host = nearby.getString(i)
+            button(host) { input.setText(host) }
+        }
+        button(getString(R.string.pair)) { command("pair", input.text.toString()) }
+        button(getString(R.string.reconnect)) { command("reconnect", input.text.toString()) }
+        return input
+    }
+
+    private fun pairing(pending: JSONObject) {
+        controls.label(getString(R.string.pair_with, pending.getString("address")), true)
+        controls.label(getString(R.string.code_hint))
+        controls.label(pending.getString("code"), true)
+        if (pending.getBoolean("confirmed")) {
+            controls.label(getString(R.string.peer_wait))
+        } else {
+            val input = field(R.string.other_code)
+            input.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            input.filters = arrayOf(InputFilter.LengthFilter(6))
+            button(getString(R.string.confirm)) { command("confirm", input.text.toString()) }
+        }
+        button(getString(R.string.cancel_pairing)) { command("cancel") }
+    }
+}

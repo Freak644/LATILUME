@@ -32,8 +32,20 @@ for _ in {1..20}; do
      grep -qi 'Home storage' "$XDG_RUNTIME_DIR/home.txt" &&
      grep -qi 'available' "$XDG_RUNTIME_DIR/home.txt"; then
     cp "$XDG_RUNTIME_DIR/home.png" evidence/ubuntu-home.png
-    kill "$app"
-    exit 0
+    # Exercise the installed Devices view without enabling LAN access.
+    wtype -k Tab -k Return
+    for _ in {1..10}; do
+      sleep 1
+      grim "$XDG_RUNTIME_DIR/devices.png"
+      tesseract "$XDG_RUNTIME_DIR/devices.png" "$XDG_RUNTIME_DIR/devices" 2>/dev/null
+      if grep -qi 'Private by default' "$XDG_RUNTIME_DIR/devices.txt" &&
+         grep -qi 'Trusted devices' "$XDG_RUNTIME_DIR/devices.txt"; then
+        kill "$app"
+        exit 0
+      fi
+    done
+    echo "Could not verify the default Devices view" >&2
+    exit 1
   fi
 done
 echo "The installed app did not show the private home and resource cards" >&2

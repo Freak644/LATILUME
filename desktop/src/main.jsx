@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
 import { describeSpace } from './space';
 import './style.css';
+import Devices from './Devices';
 
 function Resource({ title, reading, loading }) {
   const space = describeSpace(reading);
@@ -16,6 +17,7 @@ function Resource({ title, reading, loading }) {
 }
 
 function Home() {
+  const [devices, setDevices] = useState(false);
   const [showName, setShowName] = useState(false);
   const [revision, setRevision] = useState(0);
   const [status, setStatus] = useState(null);
@@ -34,10 +36,13 @@ function Home() {
     return () => { current = false; };
   }, [revision, showName]);
 
+  if (devices) return <Devices onClose={() => setDevices(false)} />;
+
   return <main>
     <header>
       <img width="46" height="46" alt="" src="/luma.svg" />
       Latilume
+      <button onClick={() => setDevices(true)}>Devices</button>
     </header>
     <section className="identity">
       <strong>Local only</strong>

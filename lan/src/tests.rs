@@ -1,0 +1,186 @@
+use super::*;
+use std::fs;
+use std::thread;
+
+fn subnet(n: u8) -> Net {
+    Net {
+        ip: Ipv4Addr::new(127, 0, 0, n),
+        mask: Ipv4Addr::new(255, 0, 0, 0),
+    }
+}
+
+fn exchange(client: &mut Agent, host: &mut Agent, action: &str) -> Result<()> {
+    let address = host.net.unwrap().ip.to_string();
+    thread::scope(|s| {
+        let request = s.spawn(|| client.apply(action, &address));
+        while !request.is_finished() {
+            let _ = host.apply("tick", "");
+            thread::sleep(Duration::from_millis(5));
+        }
+        request.join().unwrap()
+    })
+}
+
+#[test]
+fn subnet_and_role_boundaries() {
+    let net = Net {
+        ip: Ipv4Addr::new(192, 168, 10, 1),
+        mask: Ipv4Addr::new(255, 255, 255, 0),
+    };
+    assert!(net.permits(Ipv4Addr::new(192, 168, 10, 2)));
+    for ip in [
+        "192.168.10.1",
+        "192.168.10.255",
+        "192.168.10.0",
+        "192.168.11.2",
+        "8.8.8.8",
+    ] {
+        assert!(!net.permits(ip.parse().unwrap()));
+    }
+    assert!(Role::Controller.initiates() && !Role::Controller.listens());
+    assert!(!Role::Host.initiates() && Role::Host.listens());
+    assert!(Role::Hybrid.initiates() && Role::Hybrid.listens());
+}
+
+#[test]
+fn three_devices_and_recovery() {
+    let root = std::env::temp_dir().join(format!("latilume-test-{}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let open = |name: &str| Agent::open(&root.join(name)).unwrap();
+    let mut a = open("controller");
+    let mut b = open("host");
+    let mut c = open("third");
+    assert!(a.apply("pair", "127.0.0.2").is_err());
+    a.start(Role::Controller, subnet(1)).unwrap();
+    b.start(Role::Host, subnet(2)).unwrap();
+    c.start(Role::Controller, subnet(3)).unwrap();
+    assert!(a.apply("invite", "").is_err());
+    assert!(b.apply("scan", "").is_err());
+    a.probe(subnet(2).ip).unwrap();
+    b.apply("tick", "").unwrap();
+    a.apply("tick", "").unwrap();
+    assert_eq!(a.nearby, vec![subnet(2).ip]);
+    assert!(exchange(&mut c, &mut b, "pair").is_err());
+    assert!(b.pending.is_none());
+    b.apply("invite", "").unwrap();
+    exchange(&mut a, &mut b, "pair").unwrap();
+    let expected = &a.pending.as_ref().unwrap().channel.expected;
+    let wrong = if expected == "000000" {
+        "000001"
+    } else {
+        "000000"
+    };
+    assert!(a.apply("confirm", wrong).is_err());
+    assert!(b.apply("tick", "").is_err());
+    assert!(a.keys.peers.is_empty() && b.keys.peers.is_empty());
+
+    b.apply("invite", "").unwrap();
+    b.invite = Some(Instant::now());
+    assert!(exchange(&mut a, &mut b, "pair").is_err());
+    b.apply("invite", "").unwrap();
+    exchange(&mut a, &mut b, "pair").unwrap();
+    let code = b.pending.as_ref().unwrap().channel.display.clone();
+    a.pending.as_mut().unwrap().deadline = Instant::now();
+    assert!(a.apply("confirm", &code).is_err());
+    b.apply("cancel", "").unwrap();
+    assert!(a.keys.peers.is_empty() && b.keys.peers.is_empty());
+
+    b.apply("invite", "").unwrap();
+    exchange(&mut a, &mut b, "pair").unwrap();
+    let acode = a.pending.as_ref().unwrap().channel.display.clone();
+    let bcode = b.pending.as_ref().unwrap().channel.display.clone();
+    a.apply("confirm", &bcode).unwrap();
+    b.apply("tick", "").unwrap();
+    assert!(b.keys.peers.is_empty());
+    b.apply("confirm", &acode).unwrap();
+    a.apply("tick", "").unwrap();
+    b.apply("tick", "").unwrap();
+    assert_eq!(b.keys.peers.len(), 1);
+    assert_eq!(a.keys.peers.len(), 1);
+    assert!(exchange(&mut c, &mut b, "reconnect").is_err());
+    assert!(c.keys.peers.is_empty());
+    // Even knowing the host public key cannot enroll a third controller.
+    c.keys.peers.push(a.keys.peers[0].clone());
+    assert!(exchange(&mut c, &mut b, "reconnect").is_err());
+    assert_eq!(b.keys.peers.len(), 1);
+    assert!(b.pending.is_none());
+
+    drop(a);
+    drop(b);
+    let mut a = open("controller");
+    let mut b = open("host");
+    assert!(a.net.is_none() && b.net.is_none());
+    a.start(Role::Hybrid, subnet(1)).unwrap();
+    b.start(Role::Host, subnet(4)).unwrap();
+    exchange(&mut a, &mut b, "reconnect").unwrap();
+    assert_eq!(a.keys.peers[0].address, subnet(4).ip);
+    let id = b.keys.peers[0].id();
+    b.apply("revoke", &id).unwrap();
+    assert!(exchange(&mut a, &mut b, "reconnect").is_err());
+    assert!(b.keys.peers.is_empty());
+    b.apply("stop", "").unwrap();
+    assert!(TcpListener::bind((subnet(4).ip, PORT)).is_ok());
+    drop(b);
+    assert!(open("host").keys.peers.is_empty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn private_storage_survives_failed_writes_and_rejects_corruption() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("latilume-storage-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let mut agent = Agent::open(&dir).unwrap();
+    let view = agent.run("tick", "");
+    assert_eq!(view["role"], "Off");
+    assert!(view.get("secret").is_none());
+    assert!(view["pending"].is_null());
+    assert!(agent.apply("confirm", "invalid").is_err());
+    assert!(Agent::open(&dir).is_err());
+    let file = dir.join("pairing/devices.json");
+    assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o077, 0);
+    fs::create_dir(dir.join("pairing/devices.tmp")).unwrap();
+    assert!(agent.remember([0; 32], subnet(2).ip).is_err());
+    assert!(agent.keys.peers.is_empty());
+    drop(agent);
+    fs::write(&file, b"broken").unwrap();
+    assert!(Agent::open(&dir).is_err());
+    assert_eq!(fs::read(&file).unwrap(), b"broken");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+// The Android emulator maps 10.0.2.2 to the runner's loopback. Only the
+// hosted UI test runs this fixture. It uses the production responder after
+// accepting the emulator's connection on the private loopback endpoint.
+#[cfg(feature = "emulator-test")]
+#[test]
+fn emulator_peer() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
+
+    let dir = std::path::PathBuf::from(std::env::var_os("PAIRING_FIXTURE").unwrap());
+    let mut host = Agent::open(&dir).unwrap();
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT)).unwrap();
+    let mut control = UnixStream::connect(dir.join("control")).unwrap();
+    let accept = || listener.accept().unwrap().0;
+    host.role = Role::Host;
+    host.apply("invite", "").unwrap();
+    control.write_all(b"ready").unwrap();
+    host.respond(accept(), Ipv4Addr::LOCALHOST).unwrap();
+    let pending = host.pending.as_ref().unwrap();
+    control
+        .write_all(pending.channel.display.as_bytes())
+        .unwrap();
+    let mut code = [0; 6];
+    control.read_exact(&mut code).unwrap();
+    host.apply("confirm", std::str::from_utf8(&code).unwrap())
+        .unwrap();
+    while host.pending.is_some() {
+        thread::sleep(Duration::from_millis(50));
+        host.progress(None).unwrap();
+    }
+    assert_eq!(host.keys.peers.len(), 1);
+    control.write_all(b"saved").unwrap();
+    host.respond(accept(), Ipv4Addr::LOCALHOST).unwrap();
+    control.write_all(b"again").unwrap();
+}

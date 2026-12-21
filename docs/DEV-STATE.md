@@ -1,11 +1,10 @@
 # Latilume development checkpoint
 
-- Target v0.1.0 on dev · UTC 2026-12-20T16:46:25Z
-- Base HEAD 814cb03 · see evidence for tested revisions
-- Status IN PROGRESS · both hosted emulators rejected the WindowManager help probe.
-- Work covers AGENTS.md, the resume skill, desktop/, android/, tests/, scripts/, app CI, README and verification. Preserve pre-existing setup files, .gitignore edits and local refs.
-- Next — Remove the probe, invoke the rotation command with a platform fallback, push on dev and verify both emulators.
-- Tests — First Ubuntu compile failed before status.rs was written. Rust fmt, 3 tests, Clippy and debug build PASS. Node file and two-agent checks PASS. npm audit clear. Early Vite ETXTBSY recovered after install. Ubuntu deb build and release harness PASS. Wayland and disposable recovery rehearsal PASS. Independent fresh-session drill pending. See docs/verification/v0.1.0.md.
-- Actions — Android FAIL before build at 9f2e1f6 #50647675576 (missing SDK manager), 8247bb8 #50647879572 (obsolete tools), 1d9138f #50648098744 (platform ID). Setup checks PASS. eef5202 #50648632730 and 8868d25 #50648875406 APK, lint and JVM PASS, API 30/37 FAIL. 8868d25 Ubuntu #50648875430 ShellCheck SC2034 FAIL. Ubuntu desktop PASS incl. installed Wayland, CLI and removal. d0d40d8 setup 50649532752 PASS, Ubuntu 50649532708 checks and desktop PASS, Android 50649532799 APK PASS (artifact 17375089722, expires 2027-01-03). API 37 PASS, API 30 FAIL on rotation. 814cb03 setup 50651565616 and Ubuntu 50651565519 PASS. Android 50651565592 APK PASS, both emulators FAIL on wm help exit 255.
-- Android builds and tests only on hosted Actions. No local Android tooling installs. Hardware — defer C20 until CI leaves a hardware-specific gap. No device access required.
-- Operations — CI finished. Preserve unrelated Serena files. Owner authorized commits and pushes to dev for CI. No deployments.
+- Target v0.2.0 on dev · UTC 2026-12-21T03:01:54Z
+- Base b7f2fff6d8adcb9c30f408f9e53f082e873bcb7f. Current HEAD b7f2fff6d8adcb9c30f408f9e53f082e873bcb7f. Owner confirmed v0.1.0 launch and authorized v0.2.0. Earlier independent recovery drill remains unverified.
+- Status — READY · complete local v0.2.0 implementation and checks on dev, including consolidated workflow through v6.
+- Work — consolidated policy, shared Rust LAN engine, desktop and Android adapters, CI, tests and help. Keep ignored roadmap and both skill copies local. Preserve unrelated .gitignore and .serena/ edits and existing refs.
+- Next — Create the single implementation commit, push dev and collect all hosted outcomes before repairs. Reconcile git log and runs first if interrupted.
+- Tests — PASS fmt and Clippy, 3 LAN + 3 desktop Rust tests, Vite/Node, npm audit (0), two-agent test, Ubuntu 0.2.0 deb, setup and syntax checks. See docs/verification/v0.2.0.md.
+- Actions — CI PENDING · 0 implementation, 0 repair commits before this push. No hosted evidence yet for v0.2.0.
+- Operations — Staging v0.2.0 and retained v0.1.0 launch evidence only. No local Android tools or ADB. Physical testing only for uncovered behavior. No deployment or publication.
