@@ -37,4 +37,9 @@
     <string name="peer">Device %1$s · %2$s</string>
     <string name="use_address">Use address</string>
     <string name="revoke">Revoke</string>
+    <string name="inventory">Inventory</string>
+    <string name="estimate">Calculate estimate</string>
+    <string name="assumptions">Sample site • Edit whole MB and Mbps below. Final size and RAM must be positive. Leave unknown speeds blank. Link speeds are estimates only. Nothing is installed or shared.</string>
+    <string name="plan_heading">Deployment estimate</string>
+    <string name="inventory_title">Hardware inventory</string>
 </resources>

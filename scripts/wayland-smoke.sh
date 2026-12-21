@@ -49,7 +49,31 @@ for _ in {1..20}; do
       if grep -qi 'Private by default' "$XDG_RUNTIME_DIR/devices.txt" &&
          grep -qi 'Trusted devices' "$XDG_RUNTIME_DIR/devices.txt"; then
         kill "$app"
-        exit 0
+        wait "$app" || true
+        # Start a clean home view for the independent planner shortcut.
+        latilume &
+        app=$!
+        for _ in {1..15}; do
+          sleep 1
+          kill -0 "$app"
+          read_screen restart
+          if grep -qi 'This computer' "$XDG_RUNTIME_DIR/restart.txt"; then
+            wtype -s 500 -M ctrl -s 120 -k i -s 120 -m ctrl -s 300
+            for _ in {1..8}; do
+              sleep 1
+              read_screen planner
+              if grep -qi 'Hardware inventory' "$XDG_RUNTIME_DIR/planner.txt" &&
+                 grep -qi 'Temporary peak' "$XDG_RUNTIME_DIR/planner.txt" &&
+                 grep -qi 'Fits current capacity' "$XDG_RUNTIME_DIR/planner.txt"; then
+                kill "$app"
+                exit 0
+              fi
+            done
+            break
+          fi
+        done
+        echo "Could not verify hardware inventory and deployment estimate" >&2
+        exit 1
       fi
     done
     echo "Could not verify the default Devices view" >&2

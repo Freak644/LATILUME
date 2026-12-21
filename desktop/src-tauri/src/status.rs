@@ -3,7 +3,7 @@ use std::{env, fs};
 
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Space {
-    available: u64,
+    pub(crate) available: u64,
     total: u64,
 }
 
@@ -22,8 +22,8 @@ impl Space {
 #[derive(Serialize)]
 pub struct Status {
     name: String,
-    memory: Option<Space>,
-    storage: Option<Space>,
+    pub(crate) memory: Option<Space>,
+    pub(crate) storage: Option<Space>,
 }
 
 fn memory(info: &str) -> Option<Space> {

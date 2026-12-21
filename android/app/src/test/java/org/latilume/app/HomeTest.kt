@@ -5,6 +5,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class HomeTest {
+    @Test fun networkEstimateRequiresPositiveSignal() {
+        assertEquals("Unknown", linkEstimate(null))
+        assertEquals("Unknown", linkEstimate(0))
+        assertEquals("Unknown", linkEstimate(-1))
+        assertEquals("12.5 Mbps downstream", linkEstimate(12500))
+    }
+
     @Test fun countdownStaysStableBetweenAnnouncements() {
         assertEquals(120, countdownUpperBound(120))
         assertEquals(120, countdownUpperBound(116))

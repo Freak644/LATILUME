@@ -151,10 +151,16 @@ class MainActivity : Activity() {
             })
             updated.text = getString(R.string.updated, DateFormat.getTimeFormat(this).format(Date()))
         }
-        page.addView(Button(this).apply {
+        val actions = LinearLayout(this)
+        page.addView(actions, -1, dp(56))
+        actions.addView(Button(this).apply {
             setText(R.string.refresh)
             setOnClickListener { refresh() }
-        }, -1, dp(56))
+        }, LinearLayout.LayoutParams(0, -1, 1f))
+        actions.addView(Button(this).apply {
+            setText(R.string.inventory)
+            setOnClickListener { startActivity(Intent(this@MainActivity, InventoryActivity::class.java)) }
+        }, LinearLayout.LayoutParams(0, -1, 1f))
         setContentView(scroll)
     }
 

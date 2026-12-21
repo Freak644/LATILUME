@@ -1,3 +1,4 @@
+mod inventory;
 mod status;
 use tauri::Manager;
 
@@ -25,7 +26,11 @@ fn main() {
         return;
     }
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![status::snapshot, devices])
+        .invoke_handler(tauri::generate_handler![
+            status::snapshot,
+            devices,
+            inventory::inspect
+        ])
         .run(tauri::generate_context!())
         .expect("Latilume could not start");
 }

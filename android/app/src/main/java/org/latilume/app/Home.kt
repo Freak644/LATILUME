@@ -27,3 +27,6 @@ fun deviceName(allowed: Boolean, read: () -> String?): String {
 // engine enforces the real deadline independently of this display value.
 fun countdownUpperBound(seconds: Int): Int =
     if (seconds <= 0) 0 else ((seconds + 4) / 5) * 5
+
+fun linkEstimate(kbps: Int?): String =
+    if (kbps != null && kbps > 0) "${kbps / 1000.0} Mbps downstream" else "Unknown"

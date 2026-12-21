@@ -8,11 +8,22 @@ infrastructure.
 
 🚧 Currently under development.
 
-## v0.2.0 · local devices
+## v0.3.0 · hardware inventory and deployment estimates
 
 Open Latilume to see available memory and storage. Bars show the **available** fraction. Storage refers to the filesystem containing your home directory on Ubuntu and the app data directory on Android. Select **Refresh** to take another reading. An inaccessible resource shows **Unavailable**. Check that the filesystem is mounted and try again.
 
 Leave **Show system name** unchecked to use “This computer” or “This phone.” Turning it on reads the system name for display on this device only. Turn it off to hide the name again. No account, pairing, network service, background agent or sharing permission is required. Closing the app ends the session.
+
+### Plan a deployment
+
+Open **Inventory** on Android or **Inventory & deployment estimate** on Ubuntu (Ctrl+I). Check the target device locally. Inventory stays on that device even after pairing. Closing the planner discards the example and edits. Nothing downloads or installs.
+
+The sample site uses 5 MB of LAN copy, 2 MB of extra workspace, 5 MB installed and a 64 MB RAM budget. These are editable assumptions. Enter whole decimal MB and optional effective Mbps per path. Choose the ABI of the required runtime. On Android use the ABI of the running companion process. Press **Calculate estimate** on Android. Ubuntu updates as you type.
+
+- Temporary peak includes the download and LAN copy staged together with extra workspace and the final files. For example, 3000 MB downloaded, 500 MB copied, 500 MB of workspace and 6000 MB installed require 10000 MB free. No traffic is generated.
+- Estimated transfer time adds the two sequential transfers, each rounded up to seconds (MB × 8 ÷ Mbps). At 80 and 40 Mbps the example takes 400 seconds before installation. A missing required speed gives Unknown. Link estimates describe the default network and do not measure actual throughput.
+- Incompatible runtime ABI, insufficient peak space or insufficient available RAM block the plan. Missing capacity leaves it undecided. Check permissions separately before any future deployment. Free space or RAM can change after refresh.
+- Android reads network state with ACCESS_NETWORK_STATE and reports LAN permission, battery, charging and OS thermal status. Ubuntu checks home write access, default interface speed, battery status and CPU package temperature where available. Unknown indicates a missing reading. Neither platform probes other devices.
 
 ### Pair two devices
 
@@ -34,7 +45,7 @@ From a successful **Ubuntu** run on `dev`, extract the `ubuntu-amd64-<commit>` a
 
 ```sh
 sha256sum -c SHA256SUMS
-sudo apt install ./Latilume_0.2.0_amd64.deb
+sudo apt install ./Latilume_0.3.0_amd64.deb
 latilume
 ```
 
@@ -61,4 +72,4 @@ For an authorized device test, verify the extracted artifact with `sha256sum -c 
 
 ### Verification
 
-See [the active checkpoint](docs/DEV-STATE.md) and [v0.2.0 evidence](docs/verification/v0.2.0.md). A successful setup check verifies repository layout only.
+See [the active checkpoint](docs/DEV-STATE.md) and [v0.3.0 evidence](docs/verification/v0.3.0.md). A successful setup check verifies repository layout only.

@@ -25,3 +25,32 @@ pub extern "system" fn Java_org_latilume_app_Pairing_execute(
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
 }
+
+#[no_mangle]
+pub extern "system" fn Java_org_latilume_app_Planner_estimate(
+    mut env: JNIEnv,
+    _class: JClass,
+    request: JString,
+    disk: jni::sys::jlong,
+    memory: jni::sys::jlong,
+) -> jstring {
+    let mut invoke = || -> Option<String> {
+        let raw: String = env.get_string(&request).ok()?.into();
+        let abi = match std::env::consts::ARCH {
+            "arm" => "armeabi-v7a",
+            "aarch64" => "arm64-v8a",
+            other => other,
+        };
+        super::planner::estimate(
+            serde_json::from_str(&raw).ok()?,
+            abi,
+            disk.try_into().ok(),
+            memory.try_into().ok(),
+        )
+        .map(|v| v.to_string())
+    };
+    let json = invoke().unwrap_or_else(|| "{}".into());
+    env.new_string(json)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}

@@ -143,6 +143,20 @@ def pair_on_runner():
                 proc.wait(timeout=10)
 
 
+def exercise_inventory():
+    tap(home()["inventory"])
+    controls = devices("deployment estimate", "hardware inventory")
+    summary = next(label for label in controls if "temporary peak" in label)
+    for label in ("fits current capacity", "download · 0 mb", "lan copy · 5 mb",
+                  "temporary peak · 12 mb", "final size · 5 mb", "expected ram · 64 mb",
+                  "estimated transfer time · unknown"):
+        assert label in summary, "Missing deployment estimate field"
+    assert any("available ram" in text and "lan permission" in text for text in controls)
+    shell("input", "keyevent", "KEYCODE_BACK")
+    home()
+    print("PASS: local hardware inventory and offline estimate")
+
+
 def exercise_devices():
     tap(home()["devices"])
     if int(os.environ["API"]) >= 37:
@@ -210,5 +224,6 @@ time.sleep(2)
 shell("input", "keyevent", "KEYCODE_WAKEUP")
 shell("wm", "dismiss-keyguard")
 home()
+exercise_inventory()
 exercise_devices()
 assert "Success" in adb("uninstall", package)

@@ -4,6 +4,7 @@
 mod android;
 mod channel;
 mod network;
+pub mod planner;
 mod store;
 #[cfg(test)]
 mod tests;

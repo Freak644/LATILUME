@@ -1,3 +1,4 @@
+import Planner from './Planner';
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { invoke } from '@tauri-apps/api/core';
@@ -18,6 +19,7 @@ function Resource({ title, reading, loading }) {
 
 function Home() {
   const [devices, setDevices] = useState(false);
+  const [planning, setPlanning] = useState(false);
   const [showName, setShowName] = useState(false);
   const [revision, setRevision] = useState(0);
   const [status, setStatus] = useState(null);
@@ -36,6 +38,18 @@ function Home() {
     return () => { current = false; };
   }, [revision, showName]);
 
+  useEffect(() => {
+    const open = event => {
+      if (!devices && !planning && event.ctrlKey && event.key === 'i') {
+        event.preventDefault();
+        setPlanning(true);
+      }
+    };
+    window.addEventListener('keydown', open);
+    return () => window.removeEventListener('keydown', open);
+  }, [devices, planning]);
+
+  if (planning) return <Planner close={() => setPlanning(false)} />;
   if (devices) return <Devices onClose={() => setDevices(false)} />;
 
   return <main>
@@ -66,6 +80,7 @@ function Home() {
         Refresh
       </button>
     </footer>
+    <button className="plan-link" title="Ctrl+I" aria-keyshortcuts="Control+i" onClick={() => setPlanning(true)}>Inventory &amp; deployment estimate →</button>
   </main>;
 }
 
