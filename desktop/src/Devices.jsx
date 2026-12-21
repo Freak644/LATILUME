@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
+import Hosting from './Hosting';
+
 const roles = [
   ['Controller', 'Find hosts and connect to them.'],
   ['Host', 'Respond to discovery and accept requests.'],
@@ -25,6 +27,7 @@ function Pairing({ pending, run }) {
 }
 
 export default function Devices({ onClose }) {
+  const [selected, select] = useState(null);
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [ip, setIp] = useState('');
@@ -60,6 +63,8 @@ export default function Devices({ onClose }) {
 
   const local = data?.interfaces.includes(ip) ? ip : data?.interfaces[0];
   const active = data && data.role !== 'Off';
+  const host = data?.trusted.find(peer => peer.id === selected);
+  const canHost = active && data.role !== 'Host' && !data.pending;
   return <main className="devices">
     <header>
       <img width="46" height="46" alt="" src="/luma.svg" /> Devices
@@ -115,6 +120,7 @@ export default function Devices({ onClose }) {
               </div>
             </article>}
           </>)}
+        {canHost && host && <Hosting key={host.id + host.address} peer={host} close={() => select(null)} />}
         <article>
           <h2>Trusted devices</h2>
           {!data.trusted.length && <p>No paired devices yet.</p>}
@@ -122,6 +128,7 @@ export default function Devices({ onClose }) {
             <div><b>Device {peer.id.slice(0, 12)}</b><p>Last address · {peer.address}</p></div>
             {active && data.role !== 'Host' && !data.pending &&
               <button className="secondary" onClick={() => setAddress(peer.address)}>Use address</button>}
+            {canHost && <button onClick={() => select(peer.id)}>Website</button>}
             <button onClick={() => run('revoke', peer.id)}>Revoke</button>
           </div>)}
         </article>

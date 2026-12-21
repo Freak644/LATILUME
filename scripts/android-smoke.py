@@ -1,4 +1,5 @@
 """Hosted, disposable emulator only. Never collect a phone's UI or logcat."""
+import http.client
 import os
 import re
 import socket
@@ -107,6 +108,37 @@ def type_in(field, value):
     )
 
 
+def hosting(control):
+    tap(devices("stop lan")["stop lan"])
+    tap(devices("host")["host"])
+    tap(devices("allow hosting")["allow hosting"])
+    tap(devices("allow session")["allow session"])
+    devices("lan hosting · ready")
+    adb("emu", "redir", "add", "tcp:42562:42561")
+    adb("emu", "redir", "add", "tcp:18081:18080")
+    control.sendall(b"S")
+    assert control.recv(5, socket.MSG_WAITALL) == b"alive"
+    devices("lan hosting · running")
+    shell("input", "keyevent", "KEYCODE_BACK")
+    devices("lan hosting enabled")
+    shell("input", "keyevent", "KEYCODE_HOME")
+    time.sleep(2)
+    client = http.client.HTTPConnection("127.0.0.1", 18081, timeout=10)
+    client.request("GET", "/")
+    response = client.getresponse()
+    assert response.status == 200 and b"Latilume fixture" in response.read()
+    client.close()
+    control.sendall(b"T")
+    assert control.recv(5, socket.MSG_WAITALL) == b"ended"
+    launch()
+    tap(devices("devices")["devices"])
+    tap(devices("stop lan")["stop lan"])
+    devices("lan access is off.")
+    time.sleep(2)
+    tap(devices("controller")["controller"])
+    print("PASS: explicit hosting, independent HTTP fetch and remote stop")
+
+
 def pair_on_runner():
     with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as listener:
         listener.bind(directory + "/control")
@@ -120,7 +152,7 @@ def pair_on_runner():
         try:
             control, _ = listener.accept()
             with control:
-                control.settimeout(35)
+                control.settimeout(90)
                 assert control.recv(5, socket.MSG_WAITALL) == b"ready"
                 type_in(devices("field")["field"], "10.0.2.2")
                 tap(devices("pair")["pair"])
@@ -134,6 +166,7 @@ def pair_on_runner():
                 tap(devices("use address", "revoke")["use address"])
                 tap(devices("reconnect")["reconnect"])
                 assert control.recv(5, socket.MSG_WAITALL) == b"again"
+                hosting(control)
                 tap(devices("revoke")["revoke"])
                 devices("device trust revoked.", "no paired devices yet.")
             assert proc.wait(timeout=15) == 0
@@ -158,6 +191,8 @@ def exercise_inventory():
 
 
 def exercise_devices():
+    if int(os.environ["API"]) >= 33:
+        shell("pm", "grant", package, "android.permission.POST_NOTIFICATIONS")
     tap(home()["devices"])
     if int(os.environ["API"]) >= 37:
         denied = devices("allow local network access", "lan access is off.")

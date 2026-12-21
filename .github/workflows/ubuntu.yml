@@ -1,7 +1,7 @@
 name: Ubuntu
 on:
   push:
-    branches: [dev]
+    branches: [testing, dev]
   pull_request:
     branches: [dev]
   workflow_dispatch:

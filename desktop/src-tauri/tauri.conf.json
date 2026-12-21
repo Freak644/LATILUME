@@ -1,6 +1,6 @@
 {
   "productName": "Latilume",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "identifier": "org.latilume.desktop",
   "build": {
     "beforeDevCommand": "npm run dev -- --port 1420 --strictPort",

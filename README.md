@@ -8,11 +8,22 @@ infrastructure.
 
 🚧 Currently under development.
 
-## v0.3.0 · hardware inventory and deployment estimates
+## v0.4.0 · host a static site on Android
 
 Open Latilume to see available memory and storage. Bars show the **available** fraction. Storage refers to the filesystem containing your home directory on Ubuntu and the app data directory on Android. Select **Refresh** to take another reading. An inaccessible resource shows **Unavailable**. Check that the filesystem is mounted and try again.
 
-Leave **Show system name** unchecked to use “This computer” or “This phone.” Turning it on reads the system name for display on this device only. Turn it off to hide the name again. No account, pairing, network service, background agent or sharing permission is required. Closing the app ends the session.
+Leave **Show system name** unchecked to use “This computer” or “This phone.” Turning it on reads the system name for display on this device only. Turn it off to hide the name again. No account, pairing, network service, background agent or sharing permission is required. An approved Android hosting session continues independently of the controller and Devices screen.
+
+### Host a page from Ubuntu
+
+1. Install matching builds. Pair the two devices once using the steps below. Use a trusted private IPv4 network without client isolation. The bundled Rust server requires no separate runtime, Termux or debugging setup.
+2. On the phone select **Devices → Host** on the right interface. Under the trusted controller choose **Allow hosting**. Enable notifications if requested, then press **Allow hosting** again. Check the controller identity and choose **Allow session**. Keep the notification visible. This grants that controller permission to serve one static page at a time until the session ends.
+3. On Ubuntu select **Devices → Controller → Website** under the paired phone. If its address changed, reconnect using the new address first. Review the sample or select one standalone UTF-8 HTML file up to 48,000 bytes. Inline CSS and embedded data images work. Scripts, external assets and forms are blocked. Do not include secrets.
+4. Review the payload size and port, then press **Start site**. The phone checks memory before consent. The minimum free RAM check is 4 MB, not a measured peak. The encrypted control connection verifies the selected peer and page integrity. No download or disk staging is required. The browser URL serves **unencrypted public HTTP to clients on the selected subnet**. Never forward it to the internet.
+5. Fetch the displayed URL from another LAN client. Status includes listener health, requests served and recent events. A running listener alone cannot prove external reachability. Close Ubuntu and leave the phone app. Reopen the controls and press **Refresh status** to reconnect. Repeating Start with identical content and port is safe.
+6. **Stop site** on Ubuntu clears the page and leaves the grant ready. **Stop LAN** or **Stop hosting** in the phone notification clears the page, ends the grant and closes LAN access. Revoke the controller on the phone to remove trust too. Removing a peer on Ubuntu alone cannot stop an independent phone job.
+
+For a busy port choose another between 1024 and 65535 except 42561. Stop the current site before replacing it. On network loss check the phone and reauthorize if needed. A lost response can leave a site running. Check status before retrying. Process death, reboot and OS restrictions can end the in-memory session. There is no automatic restart. Test screen-off operation on the target before relying on it. The user-started [special-use foreground service](https://developer.android.com/develop/background-work/services/fgs/service-types) requires review before store distribution.
 
 ### Plan a deployment
 
@@ -33,7 +44,7 @@ The sample site uses 5 MB of LAN copy, 2 MB of extra workspace, 5 MB installed a
 4. Look at both screens. Enter the six digits from the other screen on each device and press **Confirm** on both within two minutes. The two codes are directional. Cancel if you cannot verify the other screen. A wrong or expired code ends the attempt. Open pairing again to retry.
 5. Check **Trusted devices** for the new entry. To reconnect later, enable the same roles, select **Use address** or find or enter the host’s new IP, then select **Reconnect**. Verification uses the paired key. The address is only a hint. A successful check ends after verification.
 
-**Stop LAN** closes the listener and cancels pairing. Returning home also stops LAN access. On Android, leaving the Devices activity stops networking, including when the activity is recreated. Trust survives restarts. **Revoke** removes a peer locally even with LAN access off. Remove the old entry on both devices before pairing again. Trust grants no file, shell, control, microphone or camera permissions.
+**Stop LAN** closes the listener and cancels pairing. Returning home stops ordinary LAN access. A separately authorized Android hosting session stays active until ended. Trust survives restarts. **Revoke** removes a peer locally even with LAN access off. Remove the old entry on both devices before pairing again. Trust grants no file, shell, control, microphone or camera permissions.
 
 If discovery is blocked, try the manual address. Guest networks, client isolation and host firewalls can prevent connections. Discovery uses an anonymous UDP query and response on port 42561. Pairing and reconnect use TCP on that port. Keep it on the local network. Do not forward this port. On Android, a denied permission can be changed in system settings.
 
@@ -41,11 +52,11 @@ The shared Rust library uses Noise XX via snow. The app derives the codes locall
 
 ### Ubuntu x86-64
 
-From a successful **Ubuntu** run on `dev`, extract the `ubuntu-amd64-<commit>` artifact. From the extracted directory run
+From a successful **Ubuntu** run on `testing` or verified `dev`, extract the `ubuntu-amd64-<commit>` artifact. From the extracted directory run
 
 ```sh
 sha256sum -c SHA256SUMS
-sudo apt install ./Latilume_0.3.0_amd64.deb
+sudo apt install ./Latilume_0.4.0_amd64.deb
 latilume
 ```
 
@@ -72,4 +83,4 @@ For an authorized device test, verify the extracted artifact with `sha256sum -c 
 
 ### Verification
 
-See [the active checkpoint](docs/DEV-STATE.md) and [v0.3.0 evidence](docs/verification/v0.3.0.md). A successful setup check verifies repository layout only.
+See [the active checkpoint](docs/DEV-STATE.md) and [v0.4.0 evidence](docs/verification/v0.4.0.md). A successful setup check verifies repository layout only.

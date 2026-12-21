@@ -1,7 +1,7 @@
 name: Android
 on:
   push:
-    branches: [dev]
+    branches: [testing, dev]
   pull_request:
     branches: [dev]
   workflow_dispatch:
@@ -97,7 +97,7 @@ jobs:
           cp android/app/build/outputs/apk/debug/app-debug.apk apk/
           cd apk
           permissions=$(apkanalyzer manifest permissions app-debug.apk)
-          diff -u <(printf '%s\n' android.permission.ACCESS_LOCAL_NETWORK android.permission.ACCESS_NETWORK_STATE android.permission.INTERNET) <(echo "$permissions" | sort)
+          diff -u <(printf '%s\n' android.permission.ACCESS_LOCAL_NETWORK android.permission.ACCESS_NETWORK_STATE android.permission.FOREGROUND_SERVICE android.permission.FOREGROUND_SERVICE_SPECIAL_USE android.permission.INTERNET android.permission.POST_NOTIFICATIONS) <(echo "$permissions" | sort)
           for abi in arm64-v8a armeabi-v7a x86_64 x86; do
             unzip -tq app-debug.apk "lib/$abi/liblatilume_lan.so"
           done

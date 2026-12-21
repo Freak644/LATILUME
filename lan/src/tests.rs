@@ -183,4 +183,101 @@ fn emulator_peer() {
     control.write_all(b"saved").unwrap();
     host.respond(accept(), Ipv4Addr::LOCALHOST).unwrap();
     control.write_all(b"again").unwrap();
+    // The emulator console forwards these runner-loopback ports to the phone.
+    let mut signal = [0; 1];
+    control.read_exact(&mut signal).unwrap();
+    let send = |op| {
+        let stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, 42562)).unwrap();
+        let channel = Channel::open(stream, &host.keys.secret, true).unwrap();
+        host.send_site(channel, &host.keys.peers[0].id(), site_request(op, 18080))
+            .unwrap()
+    };
+    assert_eq!(send("start")["health"], "Running");
+    control.write_all(b"alive").unwrap();
+    control.read_exact(&mut signal).unwrap();
+    assert_eq!(send("status")["hits"], 1);
+    assert_eq!(send("stop")["health"], "Ready");
+    control.write_all(b"ended").unwrap();
+}
+
+fn site_request(operation: &str, port: u16) -> hosting::Request {
+    hosting::Request {
+        operation: operation.into(),
+        port,
+        html: "<h1>Latilume fixture</h1>".into(),
+    }
+}
+
+#[test]
+fn granted_site_lifecycle() {
+    use std::io::{Read, Write};
+    let root = std::env::temp_dir().join(format!("latilume-web-{}", std::process::id()));
+    let mut controller = Agent::open(&root.join("controller")).unwrap();
+    let mut phone = Agent::open(&root.join("phone")).unwrap();
+    controller.start(Role::Controller, subnet(5)).unwrap();
+    phone.start(Role::Host, subnet(6)).unwrap();
+    phone.apply("invite", "").unwrap();
+    exchange(&mut controller, &mut phone, "pair").unwrap();
+    let own = controller.pending.as_ref().unwrap().channel.display.clone();
+    let other = phone.pending.as_ref().unwrap().channel.display.clone();
+    controller.apply("confirm", &other).unwrap();
+    phone.apply("confirm", &own).unwrap();
+    controller.apply("tick", "").unwrap();
+    phone.apply("tick", "").unwrap();
+    let peer = phone.keys.peers[0].id();
+    let id = controller.keys.peers[0].id();
+    let ip = subnet(6).ip;
+    let occupied = TcpListener::bind((ip, 0)).unwrap();
+    let port = occupied.local_addr().unwrap().port();
+    let request = |phone: &mut Agent, op: &str, port: u16| {
+        thread::scope(|scope| {
+            let arg = json!({"address":ip,"id":id,"request":site_request(op,port)}).to_string();
+            let client = &controller;
+            let result = scope.spawn(move || client.site_command(&arg));
+            while !result.is_finished() {
+                let _ = phone.apply("tick", "");
+                thread::sleep(Duration::from_millis(5));
+            }
+            result.join().unwrap()
+        })
+    };
+    assert!(request(&mut phone, "start", port).is_err());
+    assert!(phone.apply("grant", "unknown").is_err());
+    phone.apply("grant", &peer).unwrap();
+    assert!(request(&mut phone, "start", port).unwrap()["error"]
+        .as_str()
+        .unwrap()
+        .contains("Port"));
+    drop(occupied);
+    for _ in 0..2 {
+        assert_eq!(
+            request(&mut phone, "start", port).unwrap()["health"],
+            "Running"
+        );
+    }
+    phone.apply("leave", "").unwrap();
+    let fetch = |path: &str| {
+        let mut socket = std::net::TcpStream::connect((ip, port)).unwrap();
+        write!(socket, "GET {path} HTTP/1.1\r\nHost: fixture\r\n\r\n").unwrap();
+        let mut page = String::new();
+        socket.read_to_string(&mut page).unwrap();
+        page
+    };
+    assert!(fetch("/").contains("Latilume fixture"));
+    assert!(fetch("/../devices.json").contains("404 Not Found"));
+    assert_eq!(request(&mut phone, "status", port).unwrap()["hits"], 1);
+    assert!(request(&mut phone, "start", 1023).unwrap()["error"].is_string());
+    assert_eq!(
+        request(&mut phone, "stop", port).unwrap()["health"],
+        "Ready"
+    );
+    assert!(std::net::TcpStream::connect((ip, port)).is_err());
+    assert_eq!(
+        request(&mut phone, "start", port).unwrap()["health"],
+        "Running"
+    );
+    phone.apply("revoke", &peer).unwrap();
+    assert!(std::net::TcpStream::connect((ip, port)).is_err());
+    assert!(phone.hosting.owner.is_none());
+    fs::remove_dir_all(root).unwrap();
 }
