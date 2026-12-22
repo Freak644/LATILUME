@@ -126,7 +126,7 @@ class DevicesActivity : Activity() {
         }
         form.label("Allow reading until you leave Devices. Existing files, trash and pending uploads count toward the quota in MB.")
         val picker = Spinner(this).apply {
-            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, listOf("Inbox", "Projects"))
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, sharedFolders)
         }
         val quota = EditText(this).apply {
             hint = "Quota in MB"
@@ -236,6 +236,9 @@ class DevicesActivity : Activity() {
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         var address: EditText? = null
         if (role == "Off") {
+            button("My shared folders") {
+                startActivity(Intent(this, FoldersActivity::class.java))
+            }
             val interfaces = data.getJSONArray("interfaces")
             when {
                 !allowed -> {
@@ -297,9 +300,6 @@ class DevicesActivity : Activity() {
                 button("Share files") { shareFolder(id) }
             }
             button(getString(R.string.revoke)) { command("revoke", id) }
-        }
-        if (role == "Off") button("My shared folders") {
-            startActivity(Intent(this, FoldersActivity::class.java))
         }
     }
 

@@ -159,6 +159,7 @@ def hosting(control):
     launch()
     tap(home()["devices"])
     tap(devices("my shared folders")["my shared folders"])
+    devices("done", "folder · projects")
     tap(devices("folder · inbox")["folder · inbox"])
     devices("verified.txt")
     tap(devices("done")["done"])

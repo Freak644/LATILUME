@@ -31,7 +31,7 @@ class FoldersActivity : Activity() {
                 insets
             }
         })
-        for (name in listOf("Inbox", "Projects")) File(base, name).mkdirs()
+        for (name in sharedFolders) File(base, name).mkdirs()
         showFolder()
     }
 
@@ -42,7 +42,7 @@ class FoldersActivity : Activity() {
     }
 
     private fun button(label: String, action: () -> Unit) {
-        body.addView(Button(this).apply { text = label; setOnClickListener { action() } })
+        body.addView(Button(this).apply { text = label; isAllCaps = false; setOnClickListener { action() } })
     }
 
     private fun showFolder(message: String = "Choose a folder or tap a file to export it.") {
@@ -58,17 +58,20 @@ class FoldersActivity : Activity() {
                 }, 1)
             }
         }
-        current.listFiles()?.filter { !it.name.startsWith(".latilume-") && it.canonicalFile == it }
-            ?.sortedBy { it.name }?.forEach { item ->
-                if (item.isDirectory) button("Folder · " + item.name) { current = item; showFolder() }
-                else button(item.name) {
-                    selected = item
-                    startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                        type = "application/octet-stream"
-                        putExtra(Intent.EXTRA_TITLE, item.name)
-                    }, 2)
-                }
+        val entries = sharedEntries(current, current == base)
+        if (current == base && entries.size != sharedFolders.size) {
+            body.addView(TextView(this).apply { text = "Some folders are unavailable. Check app storage." })
+        }
+        entries.forEach { item ->
+            if (item.isDirectory) button("Folder · " + item.name) { current = item; showFolder() }
+            else button(item.name) {
+                selected = item
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    type = "application/octet-stream"
+                    putExtra(Intent.EXTRA_TITLE, item.name)
+                }, 2)
             }
+        }
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
