@@ -20,7 +20,7 @@ for name, p in json.loads(Path('desktop/package-lock.json').read_text())['packag
 
 print('# v1.0.0 dependency inventory\n')
 print('Regenerate with python3 scripts/licenses.py after fetching locked crates. Includes build tools and optional platforms. Review unresolved entries before the major gate.\n')
-print('Ubuntu runtime packages use their distribution copyright files under /usr/share/doc. Zenity uses GPL-2.0-or-later, Python uses PSF terms and Paramiko uses LGPL terms. GTK and WebKitGTK carry LGPL and component licenses. Android uses platform APIs, the Android Gradle plugin and Kotlin build tooling. JUnit 4.13.2 is an EPL-1.0 test dependency. Test servers are fixture-only.\n')
+print('Ubuntu runtime packages use their distribution copyright files under /usr/share/doc. Zenity uses GPL-2.0-or-later. GTK and WebKitGTK carry LGPL and component licenses. Android uses platform APIs, the Android Gradle plugin and Kotlin build tooling. JUnit 4.13.2 is an EPL-1.0 test dependency. Python is used for tests only.\n')
 print('| Source | Package | Declared license or file |\n|---|---|---|')
 for row in sorted(rows):
     print('| ' + ' | '.join(row) + ' |')

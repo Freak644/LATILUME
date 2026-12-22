@@ -17,6 +17,7 @@ function Pane({ drive, remote, open, edit, enqueue, locked, drop, label }) {
   const valid = !!name && !/[\\/]/.test(name) && !['.', '..'].includes(name);
   return <section onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); drop(remote); }}>
     <h3>{label} · {drive.online ? 'Online' : 'Offline'}</h3>
+    {drive.error && <p role="alert">{drive.error}</p>}
     <p>{format(drive.total)} total · {format(drive.used)} used · {format(drive.free)} free</p>
     <p>Quota {drive.quota ? format(drive.quota) : 'unlimited'} · {write ? 'Writable' : 'Read only'}</p>
     <b>/{path}</b>
@@ -51,24 +52,53 @@ function Pane({ drive, remote, open, edit, enqueue, locked, drop, label }) {
   </section>;
 }
 
-export default function Workspace({ peer, close }) {
-  const key = 'transfers-' + peer.id;
+export default function Workspace({ peer, hosts, close }) {
+  const [partner, setPartner] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  return <article className="workspace">
+    <div className="row">
+      <h2>Files · {peer.id.slice(0, 12)}</h2>
+      <button disabled={busy} className="secondary" onClick={close}>Close panel</button>
+    </div>
+    <label>Left pane
+      <select disabled={busy} value={partner} onChange={e => setPartner(e.target.value)}>
+        <option value="">This computer</option>
+        {hosts.filter(p => p.id !== peer.id).map(p => <option key={p.id} value={p.id}>
+          Device {p.id.slice(0, 12)} · {p.address}
+        </option>)}
+      </select>
+    </label>
+    <p>Drag between panes or use the copy buttons, then start the queue. Changing the left pane switches to its saved queue.</p>
+    <Panel key={partner} peer={peer} partner={partner} busy={busy} setBusy={setBusy} />
+    <details><summary>Request unencrypted FTP access</summary>
+      <p>The host must authorize and start its server. Files uses encrypted native transfers.</p>
+      <button onClick={async () => {
+        try { await device('ftp_request', peer.id); setNotice('Request sent. Check with the host for approval.'); }
+        catch { setNotice('Request unavailable. Check the host connection and FTP status.'); }
+      }}>Ask host to start FTP</button>
+      <p role="status">{notice}</p>
+    </details>
+  </article>;
+}
+
+function Panel({ peer, partner, busy, setBusy }) {
+  const key = 'transfers-' + peer.id + (partner ? '-' + partner : '');
   const [jobs, setJobs] = useState(() => JSON.parse(localStorage.getItem(key) || '[]')
     .map(j => ({ ...j, status: j.status === 'Running' ? 'Paused' : j.status })));
   const [drives, setDrives] = useState([]);
   const [error, setError] = useState('');
   const [mode, setMode] = useState('stop');
   const [limit, setLimit] = useState('0');
-  const [busy, setBusy] = useState(false);
   const drag = useRef(null);
   const control = useRef({});
-  useEffect(() => () => { control.current.pause = true; device('close_files').catch(() => {}); }, []);
+  useEffect(() => () => { control.current.pause = true; device('close_files', peer.id).catch(() => {}); }, [peer.id]);
   function save(next = jobs) {
     localStorage.setItem(key, JSON.stringify(next));
     setJobs([...next]);
   }
   async function call(remote, request) {
-    return device('files', JSON.stringify({ peer: peer.id, remote, request }));
+    return device('files', JSON.stringify({ peer: peer.id, partner, remote, request }));
   }
   async function perform(fn) {
     setBusy(true);
@@ -77,15 +107,14 @@ export default function Workspace({ peer, close }) {
     finally { setBusy(false); }
   }
   async function refresh(paths = drives.map(d => d.path)) {
-    const next = [];
-    for (const [i, path] of paths.entries()) {
+    const next = await Promise.all(paths.map(async (path, i) => {
       try {
-        next.push({ ...await call(!!i, { op: 'list', path }), path, online: true });
+        return { ...await call(!!i, { op: 'list', path }), path, online: true };
       } catch (e) {
         setError(String(e));
-        next.push({ items: [], total: 0, used: 0, free: 0, path, online: false });
+        return { items: [], total: 0, used: 0, free: 0, path, online: false, error: String(e) };
       }
-    }
+    }));
     setDrives(next);
   }
   function enqueue(i, item, move = false) {
@@ -134,14 +163,16 @@ export default function Workspace({ peer, close }) {
     });
   }
   const queued = jobs.filter(j => j.status === 'Queued');
-  return <article className="workspace">
-    <h2>Files · {peer.id.slice(0, 12)}</h2>
-    <p>On the phone choose Share files. Select a dedicated local folder. Drag across panes or use the buttons, then start the queue.</p>
+  return <section>
     <div className="row">
-      <button disabled={busy} onClick={() => perform(async () => { await device('choose'); await refresh(['', '']); })}>Choose local folder</button>
-      <button disabled={busy || !drives.length} onClick={() => perform(() => refresh())}>Refresh</button>
+      {!partner && <button disabled={busy} onClick={() => perform(async () => {
+        await device('choose', JSON.stringify({ peer: peer.id }));
+        await refresh(['', '']);
+      })}>Choose local folder</button>}
+      <button disabled={busy} onClick={() => perform(() => refresh(drives.length ? drives.map(d => d.path) : ['', '']))}>
+        {busy ? 'Working…' : 'Connect / refresh'}
+      </button>
       <button disabled={busy || !drives.length} onClick={() => perform(() => refresh(['', '']))}>Reload roots</button>
-      <button disabled={busy} className="secondary" onClick={close}>Close</button>
     </div>
     {error && <p role="alert">{error}</p>}
     {drives.length === 2 && <>
@@ -150,7 +181,7 @@ export default function Workspace({ peer, close }) {
         <option value="stop">Skip</option><option value="both">Keep both</option><option value="replace">Replace matching files</option>
       </select></label>
       <div className="panes">{drives.map((d, i) =>
-        <Pane key={i} drive={d} remote={!!i} label={i ? 'Android ' + peer.id.slice(0, 8) : 'Ubuntu'} locked={busy}
+        <Pane key={i} drive={d} remote={!!i} label={i ? peer.id.slice(0, 12) : partner.slice(0, 12) || 'Ubuntu'} locked={busy}
           drop={drop} enqueue={(item, move) => enqueue(i, item, move)}
           open={path => perform(() => refresh(drives.map((x, n) => i === n ? path : x.path)))}
           edit={(op, name, to) => perform(async () => {
@@ -162,7 +193,7 @@ export default function Workspace({ peer, close }) {
     <label>KiB/s (0 unlimited) <input type="number" min="0" disabled={busy} value={limit} onChange={e => setLimit(e.target.value)} /></label>
     <button disabled={!queued.length || busy} onClick={() => run(queued)}>Start queue</button>
     {jobs.map((j, n) => <section className="entry" key={n}>
-      <b>{j.move ? 'Move' : 'Copy'} {j.remote ? 'to Ubuntu' : 'to Android'} · {j.from} → {j.to}</b>
+      <b>{j.move ? 'Move' : 'Copy'} {j.remote ? 'to left pane' : 'to right pane'} · {j.from} → {j.to}</b>
       <p role="status">{j.status}</p>
       {j.status === 'Running' ? <>
         <p>{j.current} · {format(j.bytes || 0)} / {format(j.total || 0)}</p>
@@ -174,5 +205,5 @@ export default function Workspace({ peer, close }) {
         <><button disabled={busy} onClick={() => run([j])}>Resume / retry</button>
           <button disabled={busy} onClick={() => run([j], true)}>Cancel</button></>}
     </section>)}
-  </article>;
+  </section>;
 }

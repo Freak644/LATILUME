@@ -85,5 +85,7 @@ header button { margin-left: auto; font-size: 1rem; }
 .panes section { background: var(--page); padding: 12px; border-radius: 12px; max-height: 55vh; overflow: auto; }
 .entry { border-top: 1px solid var(--track); padding: 12px 0; margin-top: 10px; }
 .workspace button { font-size: .9rem; padding: 9px 12px; }
-.workspace label, .connector label { display: flex; flex-wrap: wrap; margin: 8px 0; }
+.workspace label, .ftp label { display: flex; flex-wrap: wrap; margin: 8px 0; }
 .devices input[type=checkbox] { min-width: 20px; flex: none; height: 20px; }
+
+.ftp summary, .workspace summary { cursor: pointer; padding: 10px 0; }

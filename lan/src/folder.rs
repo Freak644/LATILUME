@@ -150,6 +150,17 @@ impl Folder {
         })
     }
 
+    pub(crate) fn grant(&self, write: bool) -> Result<Self> {
+        self.active()?;
+        Ok(Self {
+            root: self.root.try_clone().map_err(|_| IO)?,
+            id: self.id.clone(),
+            write,
+            delete: write,
+            quota: 0,
+            revoked: AtomicBool::new(false),
+        })
+    }
     fn directory(&self, path: &str) -> Result<File> {
         let mut d = self.root.try_clone().map_err(|_| IO)?;
         if path.is_empty() {
@@ -326,5 +337,117 @@ impl Folder {
             _ => return Err(DENY),
         }
         Ok((out, data))
+    }
+}
+
+// FTP is a separate capability. It never gets the native trash or staging namespace.
+impl Folder {
+    fn leaf<'a>(&self, path: &'a str) -> Result<(File, &'a str)> {
+        self.active()?;
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        valid(name)?;
+        Ok((self.directory(parent)?, name))
+    }
+    pub(crate) fn ftp_directory(&self, path: &str) -> Result<()> {
+        self.active()?;
+        self.directory(path).map(|_| ())
+    }
+    // Stream listings so concurrent clients do not each hold a directory tree.
+    pub(crate) fn ftp_entries(
+        &self,
+        path: &str,
+        mut send: impl FnMut(&str, bool, u64) -> Result<()>,
+    ) -> Result<()> {
+        let dir = self.directory(path)?;
+        for entry in Dir::read_from(&dir).map_err(|_| BAD)? {
+            self.active()?;
+            let entry = entry.map_err(|_| BAD)?;
+            let Ok(name) = entry.file_name().to_str() else {
+                continue;
+            };
+            if valid(name).is_err() {
+                continue;
+            }
+            let Ok(item) = open(&dir, name, OFlags::RDONLY) else {
+                continue;
+            };
+            let meta = item.metadata().map_err(|_| IO)?;
+            send(name, meta.is_dir(), meta.len())?;
+        }
+        Ok(())
+    }
+    pub(crate) fn ftp_read(&self, path: &str) -> Result<File> {
+        let (dir, name) = self.leaf(path)?;
+        let f = open(&dir, name, OFlags::RDONLY)?;
+        if !f.metadata().map_err(|_| IO)?.is_file() {
+            return Err(BAD);
+        }
+        Ok(f)
+    }
+    pub(crate) fn ftp_change(&self, path: &str, op: &str, to: &str) -> Result<()> {
+        if !self.write {
+            return Err(DENY);
+        }
+        let (dir, name) = self.leaf(path)?;
+        let item = open(&dir, name, OFlags::RDONLY)?;
+        if op == "RNTO" {
+            let (other, target) = self.leaf(to)?;
+            fs::renameat_with(&dir, name, &other, target, RenameFlags::NOREPLACE)
+                .map_err(|_| IO)?;
+        } else {
+            let directory = op == "RMD";
+            if item.metadata().map_err(|_| IO)?.is_dir() != directory {
+                return Err(BAD);
+            }
+            fs::unlinkat(
+                &dir,
+                name,
+                if directory {
+                    fs::AtFlags::REMOVEDIR
+                } else {
+                    fs::AtFlags::empty()
+                },
+            )
+            .map_err(|_| IO)?;
+        }
+        Ok(())
+    }
+    // Resume a staged upload, or copy the previous prefix when a client
+    // closed its data stream cleanly and subsequently requests REST.
+    pub(crate) fn ftp_part(&self, path: &str) -> Result<u64> {
+        let (dir, name) = self.leaf(path)?;
+        let part = format!(".latilume-ftp-{}", hex(&Sha256::digest(name.as_bytes())));
+        let f = open(&dir, &part, OFlags::RDONLY).or_else(|_| self.ftp_read(path))?;
+        f.metadata().map(|m| m.len()).map_err(|_| IO)
+    }
+    pub(crate) fn ftp_upload(
+        &self,
+        path: &str,
+        offset: u64,
+        mut receive: impl FnMut(&mut File) -> Result<()>,
+    ) -> Result<()> {
+        if !self.write {
+            return Err(DENY);
+        }
+        let (dir, name) = self.leaf(path)?;
+        let part = format!(".latilume-ftp-{}", hex(&Sha256::digest(name.as_bytes())));
+        let mut f = open(&dir, &part, OFlags::CREATE | OFlags::WRONLY)?;
+        fs::flock(&f, fs::FlockOperation::NonBlockingLockExclusive).map_err(|_| IO)?;
+        if offset > f.metadata().map_err(|_| IO)?.len() {
+            let old = self.ftp_read(path)?;
+            if old.metadata().map_err(|_| IO)?.len() < offset {
+                return Err(IO);
+            }
+            if std::io::copy(&mut old.take(offset), &mut f).map_err(|_| IO)? != offset {
+                return Err(IO);
+            }
+        }
+        f.set_len(offset).map_err(|_| IO)?;
+        f.seek(SeekFrom::Start(offset)).map_err(|_| IO)?;
+        receive(&mut f)?;
+        f.sync_all().map_err(|_| IO)?;
+        self.active()?;
+        fs::renameat(&dir, part.as_str(), &dir, name).map_err(|_| IO)?;
+        dir.sync_all().map_err(|_| IO)
     }
 }

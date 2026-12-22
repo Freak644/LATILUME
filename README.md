@@ -8,27 +8,37 @@ infrastructure.
 
 🚧 Currently under development.
 
-## v1.0.0 · shared folders and Android hosting
+## v1.0.0 · encrypted multi-host files and LAN hosting
 
 ### Transfer files between Ubuntu and Android
 
 1. Pair the devices as described below. On the phone with LAN off, open **Devices → My shared folders**. Choose **Inbox** or **Projects** to import a document using Android’s picker. Tap a file to export it. Files in these two folders are private app data. Uninstalling or resetting the app erases them.
 2. On Android choose **Devices → Host → Share files** under the intended controller. Check the device ID. Select one folder and a quota in decimal MB. Sharing starts read-only. Uploads, rename and restore need write permission. Replacing files and moving them to trash also need the trash permission. Staged files and trash use quota. Hosting and pairing grant no file access.
-3. Keep the phone on Devices. In Ubuntu choose **Devices → Controller**, reconnect if the phone address changed, then select **Files → Choose local folder**. Choose a dedicated folder without private documents. The two panes show filesystem capacity and free space separately from the phone’s quota. Use **Refresh** to check current access, **Reload roots** to return to the top, and **Up** to go back one level. Links, special files, reserved names, invalid UTF-8 and very large directories can prevent operations.
+3. Keep the phone on Devices. In Ubuntu choose **Devices → Controller**, reconnect if the phone address changed, then select **Files → Choose local folder**. Choose a dedicated folder without private documents. The two panes show filesystem capacity and free space separately from the phone’s quota. Use **Connect / refresh** to check current access, **Reload roots** to return to the top, and **Up** to go back one level. Links, special files, reserved names, invalid UTF-8 and very large directories can prevent operations.
 4. Sort by name or size. Enter a name, then choose **New folder** or **Rename** on the intended item. Use **Upload**, **Download**, **Move** or drag an item across panes. The destination is the folder displayed in the opposite pane when queued. Conflicts default to Skip. Keep both creates a different name. Replace permits overwriting matching files after verification. Extra files in an existing destination folder prevent a verified move.
 5. Set the bandwidth limit in KiB/s before starting the queue. Pause or cancel between blocks. Transfers use the authenticated encrypted channel, staged writes and SHA-256 checks. Completed files in a cancelled folder operation remain. Cancelling discards the current partial when connected. A move sends the original to reversible trash only after checking the complete destination and rechecking the source. **Restore** requires the old name to be free. Keep a separate backup.
 6. The Ubuntu queue stores relative names, device and folder IDs and progress locally. After interruption, grant the same phone folder, reopen the same Ubuntu folder and select **Resume / retry**. A changed source can require cancelling and starting again. Clear finished entries. If quota is exhausted, cancel partial uploads or regrant with enough space. Do not edit staging files while transferring.
 7. **Stop sharing** or leaving Devices ends phone file access. **Stop LAN** also ends hosting. Close the Ubuntu workspace to release its folder. A v0.4.0 peer can pair and host but cannot grant file access. Upgrade both ends if the file channel is denied.
 
-### Connect to an existing file server
+### Work with several hosts
 
-In Ubuntu open **Devices → External file server**. These independent connections do not require phone pairing. Enter the server, port, credentials and absolute server folder. Browse, select or type a name and choose Upload, Download or Rename. Upload and download use the native picker. Choose unused destination names. Close the panel to clear credentials. Quit Latilume to end the desktop session.
+On each Android host, grant native access as above. On Ubuntu select Host or Hybrid and use **Share a folder with this device** under the trusted controller. Choose a dedicated folder in the system picker. Desktop grants default to read only with a 500 MB quota. **Stop sharing** revokes the grant.
 
-- SFTP requires a SHA256 host fingerprint from a trusted administrator. Compare it independently.
-- Explicit FTPS requires a trusted certificate for the host, protected data channels and MLSD directory listings.
-- Enable legacy FTP only for a trusted isolated network with disposable credentials. Passwords and data travel unencrypted. No secure protocol falls back to FTP.
+On the Ubuntu controller open **Files** for each device. You can open eight or more panels concurrently. Each panel has its own listings, paths, access status, errors and queue. Select **Connect / refresh** to retry an interrupted panel. If the address changed, reconnect the device first. Changing the left pane switches queues. Return to the same pair of hosts to resume saved transfers.
 
-The packaged client uses Zenity, system Python and Paramiko. For local fixtures install the Ubuntu test packages listed in the connectors job and run `/usr/bin/python3 tests/protocols.py`. The [dependency inventory](docs/dependencies.md) includes build and optional dependencies.
+For a cross-host transfer, choose another trusted host in **Left pane** and refresh. The controller relays bounded blocks over two authenticated, encrypted native sessions. Select the destination folder, queue a copy or move and start the queue. Leave the controller running until verification completes. Individual devices can refuse writes or revoke access independently. File operations never require FTP.
+
+### Offer a folder to an external FTP client
+
+**FTP sends credentials, filenames and contents unencrypted.** Use only on an isolated trusted LAN with a unique temporary password. The integrated server is off by default. It never requests router port forwarding. Do not forward its ports. Anyone with the credentials on that LAN can use the granted permissions.
+
+1. On the host open **Devices**, select a trusted local IPv4 interface and choose **Host** or **Hybrid**. On Ubuntu choose **Select FTP folder**. On Android open **FTP server**, allow notifications and select Inbox or Projects. Android supports app-owned folders only. Import or export personal documents through the system picker with LAN off.
+2. Choose a username, password of 12–128 bytes, port (default 2121) and limit (1–16 clients). Usernames accept letters, digits, underscore, dot and hyphen. Anonymous access is disabled. Leave write access off unless the client may replace and permanently delete data. FTP writes have no native trash or native share quota. Use a dedicated folder and keep backups.
+3. Accept the warning and start. To request activation from Ubuntu use **Files → Request unencrypted FTP access**. The paired request displays the requester on the host for two minutes. The host must approve locally by starting the server. The request cannot choose credentials, grant access or start the server unattended.
+4. Enter the displayed address in a standard external FTP client. Use passive mode, binary transfers and the configured credentials. The firewall must allow the control port and negotiated passive connections from the same LAN client. The client must support REST for offset recovery. Resume uploads with the same filename and unchanged source, or restart from zero. A clean end of the data stream is treated as transfer completion. Verify important copies independently.
+5. Watch client IDs, direction and byte counts, review the bounded event log or choose **Disconnect**. Use **Stop FTP** at any time. Start again with the current settings or change them. **Stop LAN** also closes all grants. Closing the desktop application stops its server. Android keeps a visible foreground notification with a Stop action while serving. Notification or network permission loss, changing networks, low memory, force-stop and OS termination can interrupt service. Reopen Devices to start again.
+
+The Ubuntu package includes its native server and uses Zenity for the folder picker. See the [dependency inventory](docs/dependencies.md). Run `cargo test --locked --manifest-path lan/Cargo.toml` with Python 3 installed for disposable loopback interoperability and multi-host tests.
 
 ### Upgrade and recovery
 

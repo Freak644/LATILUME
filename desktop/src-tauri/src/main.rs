@@ -16,7 +16,7 @@ async fn devices(
         if action == "share" {
             return Err("Use Android to share files.");
         }
-        let arg = if action == "choose" {
+        let arg = if matches!(action.as_str(), "choose" | "ftp_folder" | "native_share") {
             let output = std::process::Command::new("zenity")
                 .args([
                     "--file-selection",
@@ -40,7 +40,14 @@ async fn devices(
             if path.starts_with(&private) || private.starts_with(&path) {
                 return Err("Choose a folder outside Latilume private storage.");
             }
-            path.to_str().ok_or("Invalid selection.")?.to_owned()
+            let selected = path.to_str().ok_or("Invalid selection.")?;
+            let mut options: serde_json::Value =
+                serde_json::from_str(&arg).map_err(|_| "Invalid selection.")?;
+            if !options.is_object() {
+                return Err("Invalid selection.");
+            }
+            options["path"] = serde_json::json!(selected);
+            options.to_string()
         } else {
             arg
         };
@@ -48,27 +55,6 @@ async fn devices(
     })
     .await
     .map_err(|_| "Device service unavailable.")?
-}
-
-#[tauri::command]
-async fn connector(request: serde_json::Value) -> Result<serde_json::Value, &'static str> {
-    use std::process::{Command, Stdio};
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut child = Command::new("/usr/bin/python3")
-            .args(["-I", "-c", include_str!("connector.py")])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| "Python unavailable.")?;
-        serde_json::to_writer(child.stdin.take().ok_or("Input unavailable.")?, &request)
-            .map_err(|_| "Connector unavailable.")?;
-        let result = child.wait_with_output().map_err(|_| "Connector stopped.")?;
-        serde_json::from_slice(&result.stdout)
-            .map_err(|_| "Check the python3-paramiko and zenity packages.")
-    })
-    .await
-    .map_err(|_| "Connector unavailable.")?
 }
 
 fn main() {
@@ -83,7 +69,6 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             status::snapshot,
             devices,
-            connector,
             inventory::inspect
         ])
         .run(tauri::generate_context!())

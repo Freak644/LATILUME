@@ -5,6 +5,7 @@ mod android;
 mod channel;
 mod files;
 pub mod folder;
+mod ftp;
 mod hosting;
 mod network;
 pub mod planner;
@@ -25,6 +26,7 @@ const PORT: u16 = 42561;
 const TTL: Duration = Duration::from_secs(120);
 const FAILED: &str = "Connection failed. Check the address and the other device.";
 const OFF: &str = "Enable the appropriate LAN role first.";
+const ASK_FTP: u8 = 8;
 const PAIR: u8 = 1;
 const RECONNECT: u8 = 2;
 const READY: u8 = 3;
@@ -63,9 +65,12 @@ struct Pending {
 }
 
 pub struct Agent {
+    ftp: Option<ftp::Server>,
+    ftp_root: Option<folder::Folder>,
+    ftp_request: Option<(String, Instant)>,
     share: Option<files::Share>,
-    client: Option<files::Client>,
-    local_folder: Option<std::sync::Arc<folder::Folder>>,
+    sessions: std::collections::HashMap<String, std::sync::Arc<files::Session>>,
+    folders: std::collections::HashMap<String, std::sync::Arc<folder::Folder>>,
     hosting: hosting::Hosting,
     store: Store,
     keys: Keys,
@@ -84,9 +89,12 @@ impl Agent {
     pub fn open(path: &Path) -> Result<Self> {
         let (store, keys) = Store::load(path)?;
         Ok(Self {
+            ftp: None,
+            ftp_root: None,
+            ftp_request: None,
             share: None,
-            client: None,
-            local_folder: None,
+            sessions: Default::default(),
+            folders: Default::default(),
             hosting: Default::default(),
             store,
             keys,
@@ -103,9 +111,16 @@ impl Agent {
     }
 
     fn stop(&mut self) {
+        self.ftp = None;
+        self.ftp_root = None;
+        self.ftp_request = None;
         self.share = None;
-        self.client = None;
-        self.local_folder = None;
+        for (_, session) in self.sessions.drain() {
+            session.close();
+        }
+        for (_, folder) in self.folders.drain() {
+            folder.revoke();
+        }
         self.hosting = Default::default();
         self.listener = None;
         self.responder = None;
@@ -160,7 +175,11 @@ impl Agent {
     fn remember(&mut self, key: [u8; 32], address: Ipv4Addr) -> Result<()> {
         let mut peers = self.keys.peers.clone();
         peers.retain(|p| p.key != key);
-        peers.push(Peer { key, address });
+        let peer = Peer { key, address };
+        if let Some(s) = self.sessions.remove(&peer.id()) {
+            s.close();
+        }
+        peers.push(peer);
         self.store.update(&mut self.keys, peers)?;
         self.notice = "Peer verified. Existing grants are unchanged.";
         Ok(())
@@ -214,6 +233,12 @@ impl Agent {
     fn respond(&mut self, socket: std::net::TcpStream, ip: Ipv4Addr) -> Result<()> {
         let mut channel = Channel::open(socket, &self.keys.secret, false)?;
         match channel.receive()? {
+            ASK_FTP
+                if self.ftp.is_none() && self.keys.peers.iter().any(|p| p.key == channel.peer) =>
+            {
+                self.ftp_request = Some((folder::hex(&channel.peer), Instant::now() + TTL));
+                channel.send(READY)?;
+            }
             files::FILES => return self.accept_files(channel),
             hosting::SITE => return self.receive_site(channel),
             PAIR => {
@@ -282,6 +307,13 @@ impl Agent {
                 }
             }
         }
+        if self
+            .ftp_request
+            .as_ref()
+            .is_some_and(|(_, t)| Instant::now() >= *t)
+        {
+            self.ftp_request = None;
+        }
         if self.invite.is_some_and(|t| Instant::now() >= t) {
             self.invite = None;
             self.notice = "Pairing expired. Start again.";
@@ -295,11 +327,52 @@ impl Agent {
 
     fn apply(&mut self, action: &str, arg: &str) -> Result<()> {
         match action {
+            "ftp_folder" if self.role.listens() && !cfg!(target_os = "android") => {
+                let cfg: Value = serde_json::from_str(arg).map_err(|_| FAILED)?;
+                self.ftp_root = Some(folder::Folder::new(
+                    Path::new(cfg["path"].as_str().ok_or(FAILED)?),
+                    false,
+                    false,
+                    0,
+                )?);
+                self.notice = "FTP folder selected.";
+                Ok(())
+            }
+            "ftp_start" if self.role.listens() && self.ftp.is_none() && self.pending.is_none() => {
+                let cfg: Value = serde_json::from_str(arg).map_err(|_| FAILED)?;
+                let folder = self
+                    .ftp_root
+                    .as_ref()
+                    .ok_or("Select an FTP folder first.")?
+                    .grant(cfg["write"] == true)?;
+                self.ftp = Some(ftp::Server::start(self.net.ok_or(OFF)?, folder, &cfg)?);
+                self.ftp_request = None;
+                self.notice = "Unencrypted FTP enabled.";
+                Ok(())
+            }
+            "ftp_deny" => {
+                self.ftp_request = None;
+                Ok(())
+            }
+            "ftp_stop" => {
+                if self.ftp.take().is_some() {
+                    self.notice = "FTP stopped.";
+                }
+                Ok(())
+            }
+            "ftp_disconnect" => {
+                self.ftp
+                    .as_ref()
+                    .ok_or(OFF)?
+                    .disconnect(arg.parse().map_err(|_| FAILED)?);
+                Ok(())
+            }
             "view" => Ok(()),
             "tick" => self.tick(),
             "close_files" => {
-                self.local_folder = None;
-                self.client = None;
+                if let Some(folder) = self.folders.remove(arg) {
+                    folder.revoke();
+                }
                 Ok(())
             }
             "unshare" => {
@@ -307,8 +380,10 @@ impl Agent {
                 self.notice = "File sharing stopped.";
                 Ok(())
             }
-            "leave" if self.hosting.owner.is_some() => {
+            "leave" if self.hosting.owner.is_some() || self.ftp.is_some() => {
                 self.share = None;
+                self.pending = None;
+                self.invite = None;
                 Ok(())
             }
             "leave" => {
@@ -328,6 +403,7 @@ impl Agent {
                 Ok(())
             }
             "revoke" => {
+                self.ftp_request = None;
                 let mut peers = self.keys.peers.clone();
                 peers.retain(|p| p.id() != arg);
                 if peers.len() == self.keys.peers.len() {
@@ -343,8 +419,15 @@ impl Agent {
                 {
                     self.stop();
                 }
-                self.client = None;
-                self.share = None;
+                if let Some(session) = self.sessions.remove(arg) {
+                    session.close();
+                }
+                if let Some(folder) = self.folders.remove(arg) {
+                    folder.revoke();
+                }
+                if self.share.as_ref().is_some_and(|s| s.id() == arg) {
+                    self.share = None;
+                }
                 self.store.update(&mut self.keys, peers)?;
                 self.notice = "Device trust revoked.";
                 Ok(())
@@ -384,14 +467,25 @@ impl Agent {
             self.stop();
             self.notice = "Network changed. Choose a network again.";
         }
-        if action == "files" {
-            return self.files(arg).unwrap_or_else(|e| json!({"error":e}));
-        }
         if action == "choose" {
-            self.local_folder = None;
-            return match folder::Folder::new(Path::new(arg), true, true, 0) {
+            let opts: Value = serde_json::from_str(arg).unwrap_or_default();
+            let id = opts["peer"].as_str().unwrap_or("");
+            if !self.role.initiates() || !self.keys.peers.iter().any(|p| p.id() == id) {
+                return json!({"error":OFF});
+            }
+            return match folder::Folder::new(
+                Path::new(opts["path"].as_str().unwrap_or("")),
+                true,
+                true,
+                0,
+            ) {
                 Ok(folder) => {
-                    self.local_folder = Some(std::sync::Arc::new(folder));
+                    if let Some(old) = self
+                        .folders
+                        .insert(id.to_owned(), std::sync::Arc::new(folder))
+                    {
+                        old.revoke();
+                    }
                     json!({"ok":true})
                 }
                 Err(e) => json!({"error":e}),
@@ -422,7 +516,7 @@ impl Agent {
             .hosting
             .owner
             .and_then(|_| self.net.map(|net| self.hosting.report(net.ip)));
-        json!({"shared":self.share.as_ref().map(|s|&s.label),"hosting":hosting,"role":self.role.label(),"local":self.net.map(|n|n.ip),
+        json!({"ftp":self.ftp.as_ref().map(ftp::Server::report),"ftpFolder":self.ftp_root.is_some(),"ftpRequest":self.ftp_request.as_ref().map(|(id,_)|id),"shared":self.share.as_ref().map(|s|&s.label),"hosting":hosting,"role":self.role.label(),"local":self.net.map(|n|n.ip),
               "interfaces":nets.iter().map(|n|n.ip).collect::<Vec<_>>(),
               "notice":self.notice,"nearby":self.nearby,"trusted":trusted,
               "invite":self.invite.map(seconds),"pending":pending})
@@ -434,6 +528,14 @@ impl Agent {
 pub fn execute(path: &Path, action: &str, arg: &str) -> Result<Value> {
     use std::sync::Mutex;
     static AGENT: Mutex<Option<Agent>> = Mutex::new(None);
+    static DIRECTORY: std::sync::LazyLock<Mutex<files::Directory>> =
+        std::sync::LazyLock::new(Default::default);
+    if action == "files" {
+        let operation = DIRECTORY.lock().map_err(|_| FAILED)?.prepare(arg);
+        return Ok(operation
+            .and_then(files::Operation::run)
+            .unwrap_or_else(|e| json!({"error":e})));
+    }
     let mut slot = AGENT
         .lock()
         .map_err(|_| "Restart Latilume to reset LAN access.")?;
@@ -441,11 +543,48 @@ pub fn execute(path: &Path, action: &str, arg: &str) -> Result<Value> {
         *slot = Some(Agent::open(path)?);
     }
     let agent = slot.as_mut().unwrap();
-    if action == "share" {
+    if action == "ftp_request" {
+        let net = agent.net.filter(|_| agent.role.initiates()).ok_or(OFF)?;
+        let target = agent
+            .keys
+            .peers
+            .iter()
+            .find(|p| p.id() == arg)
+            .ok_or(OFF)?
+            .clone();
+        let secret = agent.keys.secret;
+        drop(slot);
+        let result = (|| {
+            let mut c = Channel::open(net.connect(target.address)?, &secret, true)?;
+            if c.peer != target.key {
+                return Err(FAILED);
+            }
+            c.send(ASK_FTP)?;
+            if c.receive()? != READY {
+                return Err(FAILED);
+            }
+            Ok(json!({"ok":true}))
+        })();
+        return Ok(result.unwrap_or_else(|e| json!({"error":e})));
+    }
+    if action == "ftp_start" && cfg!(target_os = "android") {
+        agent.ftp_root = None;
+        let cfg: Value = serde_json::from_str(arg).map_err(|_| FAILED)?;
+        let label = cfg["label"]
+            .as_str()
+            .filter(|v| matches!(*v, "Inbox" | "Projects"))
+            .ok_or(FAILED)?;
+        let root = path.join("Shared").join(label);
+        std::fs::create_dir_all(&root).map_err(|_| FAILED)?;
+        agent.ftp_root = Some(folder::Folder::new(&root, false, false, 0)?);
+    }
+    if action == "share" || action == "native_share" {
         if let Err(e) = agent.share(path, arg) {
             agent.notice = e;
         }
         return Ok(agent.run("view", ""));
     }
-    Ok(agent.run(action, arg))
+    let result = agent.run(action, arg);
+    *DIRECTORY.lock().map_err(|_| FAILED)? = agent.directory();
+    Ok(result)
 }

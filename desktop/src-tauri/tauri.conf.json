@@ -19,7 +19,7 @@
   "bundle": {
     "active": true,
     "targets": ["deb"],
-    "linux": { "deb": { "depends": ["zenity", "python3", "python3-paramiko"] } },
+    "linux": { "deb": { "depends": ["zenity"] } },
     "category": "Utility",
     "icon": ["icons/128x128.png", "icons/icon.png"]
   }

@@ -19,6 +19,11 @@ pub struct Share {
     serial: Arc<Mutex<()>>,
     socket: Option<TcpStream>,
 }
+impl Share {
+    pub fn id(&self) -> String {
+        super::folder::hex(&self.owner)
+    }
+}
 impl Drop for Share {
     fn drop(&mut self) {
         self.folder.revoke();
@@ -80,16 +85,15 @@ fn serve(mut channel: Channel, folder: Arc<Folder>, serial: Arc<Mutex<()>>) -> R
 }
 
 pub struct Client {
-    peer: String,
     channel: Channel,
 }
 impl Client {
-    pub fn start(mut channel: Channel, peer: String) -> Result<Self> {
+    pub fn start(mut channel: Channel, _peer: String) -> Result<Self> {
         channel.send(FILES)?;
         if channel.receive().ok() != Some(READY) {
             return Err(DENIED);
         }
-        Ok(Self { peer, channel })
+        Ok(Self { channel })
     }
     pub fn call(&mut self, q: &Value, bytes: &[u8]) -> Result<Reply> {
         let c = &mut self.channel;
@@ -120,12 +124,20 @@ impl Agent {
             .find(|p| cfg["id"] == p.id())
             .ok_or(DENIED)?
             .key;
-        let label = cfg["label"]
-            .as_str()
-            .filter(|s| matches!(*s, "Inbox" | "Projects"))
-            .ok_or(DENIED)?;
-        let path = base.join("Shared").join(label);
-        std::fs::create_dir_all(&path).map_err(|_| DENIED)?;
+        let (path, label) = if cfg.get("path").is_some() && !cfg!(target_os = "android") {
+            (
+                Path::new(cfg["path"].as_str().ok_or(DENIED)?).to_owned(),
+                "Selected folder",
+            )
+        } else {
+            let label = cfg["label"]
+                .as_str()
+                .filter(|s| matches!(*s, "Inbox" | "Projects"))
+                .ok_or(DENIED)?;
+            let path = base.join("Shared").join(label);
+            std::fs::create_dir_all(&path).map_err(|_| DENIED)?;
+            (path, label)
+        };
         let quota = cfg["quota"]
             .as_u64()
             .filter(|n| *n > 0 && *n <= 1_000_000)
@@ -165,71 +177,165 @@ impl Agent {
             .map_err(|_| FAILED)?;
         Ok(())
     }
-    fn remote(&mut self, peer: &str, q: &Value, b: &[u8]) -> Result<Reply> {
-        if !self.role.initiates() {
-            return Err(OFF);
+    // Publish revocable handles after a device state change. Explorer calls
+    // never wait behind discovery, pairing or a blocked website request.
+    pub fn directory(&mut self) -> Directory {
+        let mut directory = Directory::default();
+        if let Some(net) = self.net.filter(|_| self.role.initiates()) {
+            for peer in &self.keys.peers {
+                let id = peer.id();
+                let session = self.sessions.entry(id.clone()).or_default().clone();
+                directory.hosts.insert(
+                    id,
+                    Remote {
+                        session,
+                        net,
+                        key: peer.key,
+                        address: peer.address,
+                        secret: self.keys.secret,
+                    },
+                );
+            }
+            directory.folders.clone_from(&self.folders);
         }
-        let target = self
-            .keys
-            .peers
-            .iter()
-            .find(|p| p.id() == peer)
-            .ok_or(DENIED)?;
-        let mut client = match self
-            .client
+        directory
+    }
+    #[cfg(test)]
+    pub fn prepare(&mut self, arg: &str) -> Result<Operation> {
+        self.directory().prepare(arg)
+    }
+}
+
+#[derive(Default)]
+pub struct Directory {
+    hosts: std::collections::HashMap<String, Remote>,
+    folders: std::collections::HashMap<String, Arc<Folder>>,
+}
+impl Directory {
+    pub fn prepare(&self, arg: &str) -> Result<Operation> {
+        let cmd: Value = serde_json::from_str(arg).map_err(|_| FAILED)?;
+        let id = cmd["peer"]
+            .as_str()
+            .filter(|id| self.hosts.contains_key(*id))
+            .ok_or(OFF)?;
+        let other = cmd["partner"].as_str().unwrap_or("");
+        let endpoint = |peer: &str| -> Result<Endpoint> {
+            if peer.is_empty() {
+                return Ok(Endpoint::Local(self.folders.get(id).cloned()));
+            }
+            Ok(Endpoint::Remote(Box::new(
+                self.hosts.get(peer).ok_or(DENIED)?.clone(),
+            )))
+        };
+        let (a, b) = if cmd["remote"] == true {
+            (id, other)
+        } else {
+            (other, id)
+        };
+        if a == b {
+            return Err(DENIED);
+        }
+        Ok(Operation {
+            source: endpoint(a)?,
+            dest: endpoint(b)?,
+            request: cmd["request"].clone(),
+        })
+    }
+}
+
+use std::sync::atomic::{AtomicBool, Ordering};
+#[derive(Default)]
+pub struct Session {
+    client: Mutex<Option<Client>>,
+    socket: Mutex<Option<TcpStream>>,
+    closed: AtomicBool,
+}
+impl Session {
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+        if let Ok(mut s) = self.socket.lock() {
+            if let Some(stream) = s.take() {
+                let _ = stream.shutdown(Shutdown::Both);
+            }
+        }
+    }
+}
+#[derive(Clone)]
+struct Remote {
+    net: super::Net,
+    key: [u8; 32],
+    secret: [u8; 32],
+    address: std::net::Ipv4Addr,
+    session: Arc<Session>,
+}
+enum Endpoint {
+    Local(Option<Arc<Folder>>),
+    Remote(Box<Remote>),
+}
+impl Endpoint {
+    fn call(&self, q: &Value, b: &[u8]) -> Result<Reply> {
+        let Self::Remote(r) = self else {
+            if let Self::Local(Some(folder)) = self {
+                return folder.run(q, b);
+            }
+            return Err("Choose a local folder first.");
+        };
+        let mut slot = r.session.client.lock().map_err(|_| FAILED)?;
+        if r.session.closed.load(Ordering::Acquire) {
+            return Err(DENIED);
+        }
+        let mut client = match slot
             .take()
-            .filter(|c| c.peer == peer && matches!(c.channel.ready(), Ok(false)))
+            .filter(|c| matches!(c.channel.ready(), Ok(false)))
         {
             Some(c) => c,
             None => {
-                let stream = self.net.ok_or(OFF)?.connect(target.address)?;
-                let channel = Channel::open(stream, &self.keys.secret, true)?;
-                if channel.peer != target.key {
+                let stream = r.net.connect(r.address)?;
+                {
+                    let mut socket = r.session.socket.lock().map_err(|_| FAILED)?;
+                    if r.session.closed.load(Ordering::Acquire) {
+                        return Err(DENIED);
+                    }
+                    *socket = Some(stream.try_clone().map_err(|_| FAILED)?);
+                }
+                let channel = Channel::open(stream, &r.secret, true)?;
+                if channel.peer != r.key {
                     return Err(DENIED);
                 }
-                Client::start(channel, peer.into())?
+                Client::start(channel, String::new())?
             }
         };
         let result = client.call(q, b).map_err(|_| INTERRUPTED)?;
-        self.client = Some(client);
+        *slot = Some(client);
         Ok(result)
     }
-    pub fn files(&mut self, arg: &str) -> Result<Value> {
-        let cmd: Value = serde_json::from_str(arg).map_err(|_| FAILED)?;
-        let peer = cmd["peer"].as_str().unwrap_or("");
-        let q = &cmd["request"];
-        let local = self
-            .local_folder
-            .clone()
-            .ok_or("Choose a local folder first.")?;
-        let local_op = |q: &Value, b: &[u8]| local.run(q, b);
-        if q["op"] == "pump" {
-            let mut read = q["source"].clone();
-            let mut append = q["dest"].clone();
-            read["op"] = json!("read");
-            append["op"] = json!("append");
-            let (v, bytes) = if cmd["remote"] == true {
-                self.remote(peer, &read, &[])?
-            } else {
-                local_op(&read, &[])?
-            };
-            if v.get("error").is_some() {
-                return Ok(v);
-            }
-            if bytes.is_empty() && read["offset"] != 0 {
-                return Err("Source truncated.");
-            }
-            let (v, _) = if cmd["remote"] == true {
-                local_op(&append, &bytes)?
-            } else {
-                self.remote(peer, &append, &bytes)?
-            };
+}
+pub struct Operation {
+    source: Endpoint,
+    dest: Endpoint,
+    request: Value,
+}
+impl Operation {
+    pub fn run(self) -> Result<Value> {
+        let q = self.request;
+        if q["op"] != "pump" {
+            return Ok(self.source.call(&q, &[])?.0);
+        }
+        let mut read = q["source"].clone();
+        let mut append = q["dest"].clone();
+        if !read.is_object() || !append.is_object() {
+            return Err(FAILED);
+        }
+        read["op"] = json!("read");
+        append["op"] = json!("append");
+        let (v, bytes) = self.source.call(&read, &[])?;
+        if v.get("error").is_some() {
             return Ok(v);
         }
-        if cmd["remote"] == true {
-            Ok(self.remote(peer, q, &[])?.0)
-        } else {
-            Ok(local_op(q, &[])?.0)
+        if bytes.is_empty() && read["offset"] != 0 {
+            return Err("Source truncated.");
         }
+        // Release the source session before acquiring a destination session.
+        Ok(self.dest.call(&append, &bytes)?.0)
     }
 }

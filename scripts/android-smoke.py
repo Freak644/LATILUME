@@ -1,5 +1,6 @@
 """Hosted, disposable emulator only. Never collect a phone's UI or logcat."""
 import http.client
+import ftplib
 import os
 import re
 import socket
@@ -223,6 +224,35 @@ def exercise_inventory():
     print("PASS: local hardware inventory and offline estimate")
 
 
+def background_ftp():
+    # The disposable emulator uses a random in-app password. Never read it.
+    tap(devices("host", "10.0.2.15")["host"])
+    tap(devices("ftp server")["ftp server"])
+    tap(devices("trust lan and start")["trust lan and start"])
+    devices("stop ftp")
+    assert "KO:" not in adb("emu", "redir", "add", "tcp:22121:2121")
+    shell("input", "keyevent", "KEYCODE_BACK")
+    devices("lan hosting enabled")
+    shell("input", "keyevent", "KEYCODE_HOME")
+    time.sleep(3)
+    assert "FtpService" in shell("dumpsys", "activity", "services", package)
+    with ftplib.FTP(timeout=8) as external:
+        assert external.connect("127.0.0.1", 22121).startswith("220")
+        try:
+            external.login()
+        except ftplib.error_perm:
+            pass
+        else:
+            raise AssertionError("Anonymous login accepted")
+    launch()
+    tap(devices("devices")["devices"])
+    tap(devices("stop ftp")["stop ftp"])
+    devices("ftp server")
+    tap(devices("stop lan")["stop lan"])
+    devices("lan access is off.")
+    print("PASS: foreground FTP survives Home, blocks anonymous login and stops")
+
+
 def exercise_devices():
     if int(os.environ["API"]) >= 33:
         shell("pm", "grant", package, "android.permission.POST_NOTIFICATIONS")
@@ -242,6 +272,7 @@ def exercise_devices():
     pair_on_runner()
     tap(devices("stop lan")["stop lan"])
     devices("lan access is off.", "no paired devices yet.")
+    background_ftp()
     shell("input", "keyevent", "KEYCODE_BACK")
     home()
     print("PASS: opt-in roles, pairing with Linux, reconnect, revoke and stop")
