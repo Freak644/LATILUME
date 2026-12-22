@@ -125,6 +125,11 @@ def forwarded_host():
 def hosting(control):
     tap(devices("stop lan")["stop lan"])
     forwarded_host()
+    tap(devices("share files")["share files"])
+    write = "allow uploads, rename and restore"
+    tap(devices(write)[write])
+    tap(devices("share folder")["share folder"])
+    devices("sharing inbox", "stop sharing")
     tap(devices("allow hosting")["allow hosting"])
     tap(devices("allow session")["allow session"])
     devices("lan hosting · ready")
@@ -150,11 +155,18 @@ def hosting(control):
     tap(devices("stop lan")["stop lan"])
     devices("lan access is off.")
     time.sleep(2)
+    assert "Success" in adb("install", "-r", "apk/app-debug.apk")
+    launch()
+    tap(home()["devices"])
+    tap(devices("my shared folders")["my shared folders"])
+    tap(devices("folder · inbox")["folder · inbox"])
+    devices("verified.txt")
+    tap(devices("done")["done"])
     tap(devices("controller")["controller"])
-    print("PASS: explicit hosting, independent HTTP fetch and remote stop")
+    print("PASS: encrypted file, reinstall preservation, explicit hosting, independent HTTP fetch and remote stop")
 
 
-def pair_on_runner():
+def pair_on_runner(legacy=False):
     with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as listener:
         listener.bind(directory + "/control")
         listener.listen(1)
@@ -181,9 +193,14 @@ def pair_on_runner():
                 tap(devices("use address", "revoke")["use address"])
                 tap(devices("reconnect")["reconnect"])
                 assert control.recv(5, socket.MSG_WAITALL) == b"again"
-                hosting(control)
-                tap(devices("revoke")["revoke"])
-                devices("device trust revoked.", "no paired devices yet.")
+                if legacy:
+                    control.sendall(b"L")
+                    tap(devices("stop lan")["stop lan"])
+                    devices("lan access is off.", "revoke")
+                else:
+                    hosting(control)
+                    tap(devices("revoke")["revoke"])
+                    devices("device trust revoked.", "no paired devices yet.")
             assert proc.wait(timeout=15) == 0
         finally:
             if proc.poll() is None:
@@ -285,3 +302,31 @@ home()
 exercise_inventory()
 exercise_devices()
 assert "Success" in adb("uninstall", package)
+
+
+def stored_identity():
+    launch()
+    tap(home()["devices"])
+    devices("lan access is off.", "revoke")
+    # Compare only in memory. Never print or archive private app data.
+    result = shell("run-as", package, "sha256sum", "no_backup/pairing/devices.json")
+    return result.split()[0]
+
+
+assert "Success" in adb("install", "previous/app-debug.apk")
+if int(os.environ["API"]) >= 37:
+    shell("pm", "grant", package, "android.permission.ACCESS_LOCAL_NETWORK")
+launch()
+tap(home()["devices"])
+tap(devices("controller")["controller"])
+pair_on_runner(legacy=True)
+shell("am", "force-stop", package)
+before = stored_identity()
+assert "Success" in adb("install", "-r", "apk/app-debug.apk")
+if stored_identity() != before:
+    raise AssertionError("Upgrade changed the phone identity")
+assert "Success" in adb("install", "-r", "-d", "previous/app-debug.apk")
+if stored_identity() != before:
+    raise AssertionError("Rollback changed the phone identity")
+assert "Success" in adb("uninstall", package)
+print("PASS: v0.4.0 upgrade, debug rollback and identity preservation")

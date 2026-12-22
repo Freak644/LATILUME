@@ -12,6 +12,7 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="User-started private LAN static website with visible local stop and no cloud service" />
         </service>
+        <activity android:name=".FoldersActivity" android:exported="false" />
         <activity android:name=".DevicesActivity" android:exported="false" />
         <activity android:name=".InventoryActivity" android:exported="false" />
         <activity android:name=".MainActivity" android:exported="true">

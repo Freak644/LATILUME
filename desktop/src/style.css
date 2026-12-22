@@ -80,3 +80,10 @@ header button { margin-left: auto; font-size: 1rem; }
 .hosting label { flex-wrap: wrap; }
 .hosting input[type=file] { max-width: min(100%, 310px); box-sizing: border-box; }
 .hosting section { background: var(--page); border-radius: 12px; padding: 14px; margin-bottom: 10px; overflow-wrap: anywhere; }
+.workspace { overflow-wrap: anywhere; }
+.panes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr)); gap: 12px; margin: 18px 0; }
+.panes section { background: var(--page); padding: 12px; border-radius: 12px; max-height: 55vh; overflow: auto; }
+.entry { border-top: 1px solid var(--track); padding: 12px 0; margin-top: 10px; }
+.workspace button { font-size: .9rem; padding: 9px 12px; }
+.workspace label, .connector label { display: flex; flex-wrap: wrap; margin: 8px 0; }
+.devices input[type=checkbox] { min-width: 20px; flex: none; height: 20px; }

@@ -3,6 +3,8 @@
 #[cfg(target_os = "android")]
 mod android;
 mod channel;
+mod files;
+pub mod folder;
 mod hosting;
 mod network;
 pub mod planner;
@@ -61,6 +63,9 @@ struct Pending {
 }
 
 pub struct Agent {
+    share: Option<files::Share>,
+    client: Option<files::Client>,
+    local_folder: Option<std::sync::Arc<folder::Folder>>,
     hosting: hosting::Hosting,
     store: Store,
     keys: Keys,
@@ -79,6 +84,9 @@ impl Agent {
     pub fn open(path: &Path) -> Result<Self> {
         let (store, keys) = Store::load(path)?;
         Ok(Self {
+            share: None,
+            client: None,
+            local_folder: None,
             hosting: Default::default(),
             store,
             keys,
@@ -95,6 +103,9 @@ impl Agent {
     }
 
     fn stop(&mut self) {
+        self.share = None;
+        self.client = None;
+        self.local_folder = None;
         self.hosting = Default::default();
         self.listener = None;
         self.responder = None;
@@ -151,7 +162,7 @@ impl Agent {
         peers.retain(|p| p.key != key);
         peers.push(Peer { key, address });
         self.store.update(&mut self.keys, peers)?;
-        self.notice = "Peer verified. No resources are shared.";
+        self.notice = "Peer verified. Existing grants are unchanged.";
         Ok(())
     }
 
@@ -203,6 +214,7 @@ impl Agent {
     fn respond(&mut self, socket: std::net::TcpStream, ip: Ipv4Addr) -> Result<()> {
         let mut channel = Channel::open(socket, &self.keys.secret, false)?;
         match channel.receive()? {
+            files::FILES => return self.accept_files(channel),
             hosting::SITE => return self.receive_site(channel),
             PAIR => {
                 self.invite
@@ -283,8 +295,22 @@ impl Agent {
 
     fn apply(&mut self, action: &str, arg: &str) -> Result<()> {
         match action {
+            "view" => Ok(()),
             "tick" => self.tick(),
-            "leave" if self.hosting.owner.is_some() => Ok(()),
+            "close_files" => {
+                self.local_folder = None;
+                self.client = None;
+                Ok(())
+            }
+            "unshare" => {
+                self.share = None;
+                self.notice = "File sharing stopped.";
+                Ok(())
+            }
+            "leave" if self.hosting.owner.is_some() => {
+                self.share = None;
+                Ok(())
+            }
             "leave" => {
                 self.stop();
                 Ok(())
@@ -317,6 +343,8 @@ impl Agent {
                 {
                     self.stop();
                 }
+                self.client = None;
+                self.share = None;
                 self.store.update(&mut self.keys, peers)?;
                 self.notice = "Device trust revoked.";
                 Ok(())
@@ -356,6 +384,19 @@ impl Agent {
             self.stop();
             self.notice = "Network changed. Choose a network again.";
         }
+        if action == "files" {
+            return self.files(arg).unwrap_or_else(|e| json!({"error":e}));
+        }
+        if action == "choose" {
+            self.local_folder = None;
+            return match folder::Folder::new(Path::new(arg), true, true, 0) {
+                Ok(folder) => {
+                    self.local_folder = Some(std::sync::Arc::new(folder));
+                    json!({"ok":true})
+                }
+                Err(e) => json!({"error":e}),
+            };
+        }
         if action == "site" {
             return self
                 .site_command(arg)
@@ -381,7 +422,7 @@ impl Agent {
             .hosting
             .owner
             .and_then(|_| self.net.map(|net| self.hosting.report(net.ip)));
-        json!({"hosting":hosting,"role":self.role.label(),"local":self.net.map(|n|n.ip),
+        json!({"shared":self.share.as_ref().map(|s|&s.label),"hosting":hosting,"role":self.role.label(),"local":self.net.map(|n|n.ip),
               "interfaces":nets.iter().map(|n|n.ip).collect::<Vec<_>>(),
               "notice":self.notice,"nearby":self.nearby,"trusted":trusted,
               "invite":self.invite.map(seconds),"pending":pending})
@@ -399,5 +440,12 @@ pub fn execute(path: &Path, action: &str, arg: &str) -> Result<Value> {
     if slot.is_none() {
         *slot = Some(Agent::open(path)?);
     }
-    Ok(slot.as_mut().unwrap().run(action, arg))
+    let agent = slot.as_mut().unwrap();
+    if action == "share" {
+        if let Err(e) = agent.share(path, arg) {
+            agent.notice = e;
+        }
+        return Ok(agent.run("view", ""));
+    }
+    Ok(agent.run(action, arg))
 }

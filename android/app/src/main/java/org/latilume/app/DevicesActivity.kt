@@ -119,6 +119,40 @@ class DevicesActivity : Activity() {
         super.onStop()
     }
 
+    private fun shareFolder(id: String) {
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        form.label("Allow reading until you leave Devices. Existing files, trash and pending uploads count toward the quota in MB.")
+        val picker = Spinner(this).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, listOf("Inbox", "Projects"))
+        }
+        val quota = EditText(this).apply {
+            hint = "Quota in MB"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText("500")
+        }
+        val write = android.widget.CheckBox(this).apply { text = "Allow uploads, rename and restore" }
+        val delete = android.widget.CheckBox(this).apply { text = "Allow trash and replacement" }
+        form.addView(picker)
+        form.addView(quota)
+        form.addView(write)
+        form.addView(delete)
+        AlertDialog.Builder(this).setTitle("Share with ${id.take(12)}?")
+            .setView(form).setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton("Share folder") { _, _ ->
+                val limit = quota.text.toString().toIntOrNull() ?: 0
+                if (limit !in 1..1000000 || (delete.isChecked && !write.isChecked)) {
+                    AlertDialog.Builder(this).setMessage("Use 1–1000000 MB. Trash requires write access.")
+                        .setPositiveButton(android.R.string.ok, null).show()
+                } else {
+                    command("share", JSONObject().put("id", id).put("label", picker.selectedItem.toString())
+                        .put("quota", limit).put("write", write.isChecked).put("delete", delete.isChecked).toString())
+                }
+            }.show()
+    }
+
     private fun allowHosting(id: String) {
         val info = android.app.ActivityManager.MemoryInfo()
         getSystemService(android.app.ActivityManager::class.java)!!.getMemoryInfo(info)
@@ -241,6 +275,10 @@ class DevicesActivity : Activity() {
                 if (role != "Host") address = controller(data)
             }
         }
+        if (!data.isNull("shared")) {
+            controls.label("Sharing " + data.getString("shared"), true)
+            button("Stop sharing") { command("unshare") }
+        }
         controls.label(getString(R.string.trusted), true)
         val trusted = data.getJSONArray("trusted")
         if (trusted.length() == 0) controls.label(getString(R.string.no_peers))
@@ -255,7 +293,13 @@ class DevicesActivity : Activity() {
             if ((role == "Host" || role == "Hybrid") && pending == null && data.isNull("hosting") && allowed) {
                 button("Allow hosting") { allowHosting(id) }
             }
+            if ((role == "Host" || role == "Hybrid") && pending == null && data.isNull("shared") && allowed) {
+                button("Share files") { shareFolder(id) }
+            }
             button(getString(R.string.revoke)) { command("revoke", id) }
+        }
+        if (role == "Off") button("My shared folders") {
+            startActivity(Intent(this, FoldersActivity::class.java))
         }
     }
 

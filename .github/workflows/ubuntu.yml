@@ -1,7 +1,7 @@
 name: Ubuntu
 on:
   push:
-    branches: [testing, dev]
+    branches: [testing]
   pull_request:
     branches: [dev]
   workflow_dispatch:
@@ -24,6 +24,18 @@ jobs:
       - run: cargo audit --file lan/Cargo.lock
       - run: npm --prefix desktop audit --audit-level=high
       - run: shellcheck scripts/wayland-smoke.sh
+  connectors:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-paramiko python3-pyftpdlib python3-openssl
+          /usr/bin/python3 tests/protocols.py
+          /usr/bin/python3 tests/probe.py
   pairing:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -42,7 +54,7 @@ jobs:
       - run: cargo test --locked
   desktop:
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,7 +97,32 @@ jobs:
           timeout 90 dbus-run-session -- bash scripts/wayland-smoke.sh
           sudo apt-get remove -y latilume
           test ! -e /usr/bin/latilume
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 3ecd3ca73cc92632e80ea9886dea31b3289b64e3
+          path: baseline
+      - name: Exercise Ubuntu package upgrade and rollback on the disposable runner
+        run: |
+          npm --prefix baseline/desktop ci
+          export CARGO_TARGET_DIR="$PWD/desktop/src-tauri/target"
+          npm --prefix baseline/desktop run tauri -- build --bundles deb
+          previous="$CARGO_TARGET_DIR/release/bundle/deb/Latilume_0.4.0_amd64.deb"
+          sudo apt-get install -y "$previous"
+          export XDG_DATA_HOME="$RUNNER_TEMP/upgrade-data"
+          mkdir -p "$XDG_DATA_HOME" baseline/evidence
+          (cd baseline && timeout 90 dbus-run-session -- bash scripts/wayland-smoke.sh)
+          identity="$XDG_DATA_HOME/org.latilume.desktop/pairing/devices.json"
+          before=$(sha256sum "$identity")
+          sudo apt-get install -y ./evidence/*.deb
+          timeout 90 dbus-run-session -- bash scripts/wayland-smoke.sh
+          test "$before" = "$(sha256sum "$identity")"
+          sudo apt-get install -y --allow-downgrades "$previous"
+          python3 tests/two_agents.py /usr/bin/latilume
+          test "$before" = "$(sha256sum "$identity")"
+          sudo apt-get remove -y latilume
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: ubuntu-amd64-${{ github.sha }}
           path: evidence/

@@ -186,6 +186,37 @@ fn emulator_peer() {
     // The emulator console forwards these runner-loopback ports to the phone.
     let mut signal = [0; 1];
     control.read_exact(&mut signal).unwrap();
+    if signal == *b"L" {
+        // The pinned v0.4.0 APK can pair and reconnect with this controller.
+        // Its trust database must still load after upgrading and rolling back.
+        return;
+    }
+    assert_eq!(signal, *b"S");
+    {
+        use sha2::{Digest, Sha256};
+        let stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, 42562)).unwrap();
+        let channel = Channel::open(stream, &host.keys.secret, true).unwrap();
+        assert_eq!(channel.peer, host.keys.peers[0].key);
+        let mut files = files::Client::start(channel, host.keys.peers[0].id()).unwrap();
+        let (listing, _) = files.call(&json!({"op":"list","path":""}), &[]).unwrap();
+        assert_eq!(listing["write"], true);
+        assert_eq!(listing["delete"], false);
+        let bytes = b"Latilume Android storage";
+        let hash = folder::hex(&Sha256::digest(bytes));
+        let command = |op| json!({"op":op,"root":listing["root"],"path":"verified.txt","hash":hash,"offset":0});
+        assert_eq!(
+            files.call(&command("append"), bytes).unwrap().0["written"],
+            bytes.len()
+        );
+        assert_eq!(files.call(&command("commit"), &[]).unwrap().0, json!({}));
+        assert_eq!(files.call(&command("read"), &[]).unwrap().1, bytes);
+        assert!(files
+            .call(&command("trash"), &[])
+            .unwrap()
+            .0
+            .get("error")
+            .is_some());
+    }
     let send = |op| {
         let stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, 42562)).unwrap();
         let channel = Channel::open(stream, &host.keys.secret, true).unwrap();
@@ -279,5 +310,182 @@ fn granted_site_lifecycle() {
     phone.apply("revoke", &peer).unwrap();
     assert!(std::net::TcpStream::connect((ip, port)).is_err());
     assert!(phone.hosting.owner.is_none());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pinned_folder_and_interrupted_move() {
+    use folder::Folder;
+    let base = std::env::temp_dir().join(format!("latilume-pinned-{}", std::process::id()));
+    fs::create_dir_all(base.join("nested")).unwrap();
+    fs::write(base.join("nested/file"), b"original").unwrap();
+    let f = Folder::new(&base, true, true, 18).unwrap();
+    let run = |q: Value, bytes: &[u8]| {
+        let mut q = q;
+        q["root"] = json!(f.id);
+        f.run(&q, bytes).map(|v| v.0)
+    };
+    for path in [
+        "..",
+        "nested/../nested",
+        "nested//",
+        "/",
+        "nested/.",
+        "a\\b",
+    ] {
+        assert!(run(json!({"op":"list","path":path}), &[]).is_err());
+    }
+    std::os::unix::fs::symlink(&base, base.join("link")).unwrap();
+    assert!(run(json!({"op":"list","path":"link"}), &[]).is_err());
+    fs::remove_file(base.join("link")).unwrap();
+    fs::hard_link(base.join("nested/file"), base.join("link")).unwrap();
+    assert!(run(json!({"op":"hash","path":"link"}), &[]).is_err());
+    fs::remove_file(base.join("link")).unwrap();
+    let original = run(json!({"op":"hash","path":"nested"}), &[]).unwrap();
+    let op =
+        |op: &str| json!({"op":op,"path":"nested/file","hash":"bad","offset":0,"replace":true});
+    run(op("append"), b"incomplete").unwrap();
+    assert_eq!(run(op("offset"), &[]).unwrap()["offset"], 10);
+    assert!(run(op("append"), b"more").unwrap_err().contains("quota"));
+    assert!(run(op("commit"), &[]).is_err());
+    run(op("discard"), &[]).unwrap();
+    assert_eq!(fs::read(base.join("nested/file")).unwrap(), b"original");
+    fs::write(base.join("nested/file"), b"modified").unwrap();
+    assert!(run(
+        json!({"op":"trash","path":"nested","hash":original["hash"]}),
+        &[]
+    )
+    .is_err());
+    run(json!({"op":"rename","path":"nested","to":"new"}), &[]).unwrap();
+    run(json!({"op":"trash","path":"new"}), &[]).unwrap();
+    run(json!({"op":"restore","path":"new"}), &[]).unwrap();
+    assert_eq!(fs::read(base.join("new/file")).unwrap(), b"modified");
+    let readonly = Folder::new(&base, false, false, 0).unwrap();
+    for op in [
+        "append", "restore", "trash", "rename", "mkdir", "discard", "commit",
+    ] {
+        assert!(readonly
+            .run(
+                &json!({"op":op,"root":readonly.id,"path":"new","to":"fresh"}),
+                &[]
+            )
+            .is_err());
+    }
+    // Replacement also checks the old destination after an interruption.
+    let before = run(json!({"op":"hash","path":"new/file"}), &[]).unwrap();
+    let mut swap = json!({"op":"append","path":"new/file","offset":0,"hash":before["hash"]});
+    run(swap.clone(), b"modified").unwrap();
+    fs::write(base.join("new/file"), b"updated").unwrap();
+    swap["op"] = json!("commit");
+    swap["replace"] = json!(true);
+    swap["previous"] = before["hash"].clone();
+    assert!(run(swap.clone(), &[]).is_err());
+    assert_eq!(fs::read(base.join("new/file")).unwrap(), b"updated");
+    swap["previous"] = run(json!({"op":"hash","path":"new/file"}), &[]).unwrap()["hash"].clone();
+    run(swap, &[]).unwrap();
+    assert_eq!(fs::read(base.join("new/file")).unwrap(), b"modified");
+    f.revoke();
+    assert!(run(json!({"op":"list","path":""}), &[]).is_err());
+    assert!(run(json!({"op":"mkdir","path":"late"}), &[]).is_err());
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn encrypted_upload_resume_download_and_revocation() {
+    let root = std::env::temp_dir().join(format!("latilume-files-{}", std::process::id()));
+    let local = root.join("local");
+    fs::create_dir_all(local.join("dir")).unwrap();
+    let mut client = Agent::open(&root.join("controller")).unwrap();
+    let mut phone = Agent::open(&root.join("phone")).unwrap();
+    client.start(Role::Controller, subnet(7)).unwrap();
+    phone.start(Role::Host, subnet(8)).unwrap();
+    phone.apply("invite", "").unwrap();
+    exchange(&mut client, &mut phone, "pair").unwrap();
+    let own = client.pending.as_ref().unwrap().channel.display.clone();
+    let other = phone.pending.as_ref().unwrap().channel.display.clone();
+    client.apply("confirm", &other).unwrap();
+    phone.apply("confirm", &own).unwrap();
+    client.apply("tick", "").unwrap();
+    phone.apply("tick", "").unwrap();
+    let peer = client.keys.peers[0].id();
+    let folder = folder::Folder::new(&local, true, true, 0).unwrap();
+    let local_id = folder.id.clone();
+    client.local_folder = Some(std::sync::Arc::new(folder));
+    let cfg = json!({"id":phone.keys.peers[0].id(),"label":"Inbox","write":true,"delete":true,"quota":10});
+    let call = |phone: &mut Agent, client: &mut Agent, remote: bool, q: Value| {
+        let arg = json!({"peer":peer,"remote":remote,"request":q}).to_string();
+        thread::scope(|s| {
+            let t = s.spawn(|| client.files(&arg));
+            while !t.is_finished() {
+                let _ = phone.apply("tick", "");
+                thread::sleep(Duration::from_millis(1));
+            }
+            t.join().unwrap()
+        })
+    };
+    let list = json!({"op":"list","path":""});
+    assert!(call(&mut phone, &mut client, true, list.clone()).is_err());
+    phone.share(&root, &cfg.to_string()).unwrap();
+    let remote_id = call(&mut phone, &mut client, true, list.clone()).unwrap()["root"].clone();
+    call(
+        &mut phone,
+        &mut client,
+        true,
+        json!({"op":"mkdir","root":remote_id,"path":"dir"}),
+    )
+    .unwrap();
+    let data = vec![42u8; 2_000_123];
+    fs::write(local.join("dir/file"), &data).unwrap();
+    for remote in [false, true] {
+        let (src, dst, to) = if remote {
+            (remote_id.clone(), json!(local_id), "copy")
+        } else {
+            (json!(local_id), remote_id.clone(), "dir/file")
+        };
+        let hash = call(
+            &mut phone,
+            &mut client,
+            remote,
+            json!({"op":"hash","root":src,"path":"dir/file"}),
+        )
+        .unwrap()["hash"]
+            .clone();
+        let mut n = 0;
+        while n < data.len() {
+            let r = call(
+                &mut phone,
+                &mut client,
+                remote,
+                json!({"op":"pump","source":{"root":src,"path":"dir/file","offset":n},
+                "dest":{"root":dst,"hash":hash,"path":to,"offset":n}}),
+            )
+            .unwrap();
+            n += r["written"].as_u64().unwrap() as usize;
+            if n == folder::BLOCK {
+                client.client = None;
+                assert_eq!(
+                    call(
+                        &mut phone,
+                        &mut client,
+                        !remote,
+                        json!({"op":"offset","root":dst,"path":to,"hash":hash})
+                    )
+                    .unwrap()["offset"],
+                    n
+                );
+            }
+        }
+        let done = call(
+            &mut phone,
+            &mut client,
+            !remote,
+            json!({"op":"commit","root":dst,"path":to,"hash":hash}),
+        )
+        .unwrap();
+        assert!(done.get("error").is_none());
+    }
+    assert_eq!(fs::read(local.join("copy")).unwrap(), data);
+    phone.apply("unshare", "").unwrap();
+    assert!(call(&mut phone, &mut client, true, list).is_err());
     fs::remove_dir_all(root).unwrap();
 }
