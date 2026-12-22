@@ -1,9 +1,9 @@
 # Latilume development checkpoint
 
-- Target v0.4.0 on testing · UTC 2026-12-21T09:10:30Z
-- Base 52efca88b2df277555dab8e0b2684a7a6c8822aa on dev (v0.3.0 PASS setup 50726493878 Ubuntu 50726493885 Android 50726493933). HEAD 179aa3b4164775757d59ead93c272b6775d61ead.
-- Status — 1 implementation, 0 repairs. Setup 50762561761, Ubuntu 50762561801, Android 50762561721. All PASS. Draft PR #1 to dev. PR setup 50763886998, Ubuntu 50763887189, Android 50763887186. Testing deb 17421740202 and APK 17420414434 verified. Expire 2027-01-04. PR 37.2 failed twice at initial inbound channel setup. Repair ready, local checks passed.
-- Work — R04/R05 on testing. Tracked planning updates included. Preserve unrelated .gitignore and .serena/ edits. Only final evidence updates stay local.
-- Next — Push consolidated test repair to testing. Await all branch and PR jobs.
-- Verification — Local PASS setup, syntax, 6 Rust shared + 4 desktop tests, fmt/Clippy, Node/Vite, npm audit (0), deb, two-agent CLI and private Wayland home/Devices/planner. See docs/verification/v0.4.0.md.
-- Outstanding — Physical C20 Wi-Fi discovery, locked 30-minute probes charging and unplugged after hosted CI. R01 independent recovery cases remain unverified. No local Android tools. No deployment or merge approval.
+- Target v1.0.0 on testing · UTC 2026-12-22T15:25:42+00:00
+- Revision base fd3c52e44917e183f5c8a9653c1d94ad1a4dc44b · dev 3ecd3ca73cc92632e80ea9886dea31b3289b64e3. Current HEAD fd3c52e44917e183f5c8a9653c1d94ad1a4dc44b.
+- Stage — Revision locally complete from fd3c52e. Ready for authorized testing commit.
+- Work — v1.0.0 R06–10 revised per owner. Integrated FTP server and encrypted multi-host panels. Keep PR #2, preserve unrelated .gitignore and .serena/. Revision push and consolidated repairs authorized. No dev merge or v1.1.0.
+- Next — Check HEAD first. If still at baseline commit once with requested refactor message and push testing. Verify all six runs including PR #2. No merge.
+- Verification — All available local checks PASS. 0 revision commits before this implementation. CI PENDING. See docs/verification/v1.0.0.md.
+- Pending — Hosted upgrade, rollback, security, Android foreground and package checks. After CI confirm C20 power and notification Stop with external Wi-Fi transfer, separate eight-hour heating and charging evidence. Prior functionality physically tested per owner. R01 independent recovery outstanding. No local Android toolchain. No duplicate dev runs after identical squash.

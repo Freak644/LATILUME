@@ -1,7 +1,7 @@
 name: Android
 on:
   push:
-    branches: [testing, dev]
+    branches: [testing]
   pull_request:
     branches: [dev]
   workflow_dispatch:
@@ -62,6 +62,25 @@ jobs:
           path: jni/
           if-no-files-found: error
           retention-days: 14
+      - uses: actions/checkout@v4
+        if: matrix.abi == 'x86_64'
+        with:
+          persist-credentials: false
+          ref: 3ecd3ca73cc92632e80ea9886dea31b3289b64e3
+          path: baseline
+      - name: Compile the previous emulator library for upgrade tests
+        if: matrix.abi == 'x86_64'
+        run: |
+          tools="$ANDROID_HOME/ndk/$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export RUSTFLAGS="-C linker=$tools/${CLANG}30-clang -C link-arg=-Wl,-z,max-page-size=16384"
+          cargo build --locked --release --manifest-path baseline/lan/Cargo.toml --target "$TARGET"
+      - uses: actions/upload-artifact@v4
+        if: matrix.abi == 'x86_64'
+        with:
+          name: baseline-native-${{ github.sha }}
+          path: baseline/lan/target/x86_64-linux-android/release/liblatilume_lan.so
+          retention-days: 2
+          if-no-files-found: error
   apk:
     needs: native
     runs-on: ubuntu-24.04
@@ -115,6 +134,23 @@ jobs:
           name: android-reports-${{ github.sha }}
           path: android/app/build/reports/
           retention-days: 14
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 3ecd3ca73cc92632e80ea9886dea31b3289b64e3
+          path: baseline
+      - uses: actions/download-artifact@v4
+        with:
+          name: baseline-native-${{ github.sha }}
+          path: baseline/android/app/src/main/jniLibs/x86_64
+      - name: Sign the previous build with this runner's disposable debug key
+        run: gradle -p baseline/android :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: baseline-upgrade-${{ github.sha }}
+          path: baseline/android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 2
+          if-no-files-found: error
   emulator:
     needs: apk
     runs-on: ubuntu-24.04
@@ -143,6 +179,10 @@ jobs:
         with:
           name: android-debug-${{ github.sha }}
           path: apk
+      - uses: actions/download-artifact@v4
+        with:
+          name: baseline-upgrade-${{ github.sha }}
+          path: previous
       - uses: android-actions/setup-android@v3
         with:
           cmdline-tools-version: '17093898'

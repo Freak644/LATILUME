@@ -139,7 +139,7 @@ class MainActivity : Activity() {
         }
         visibleName = showName.isChecked
         refresh = {
-            if (HostingService.enabled) {
+            if (HostingService.enabled || FtpService.enabled) {
                 privacyTitle.text = "LAN hosting enabled"
                 privacyText.text = "Open Devices or the notification to stop hosting."
             } else {

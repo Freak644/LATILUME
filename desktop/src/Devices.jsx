@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
 import Hosting from './Hosting';
+import FtpHost, { ShareFolder } from './FtpHost';
+import Workspace from './Workspace';
 
 const roles = [
   ['Controller', 'Find hosts and connect to them.'],
@@ -28,6 +30,7 @@ function Pairing({ pending, run }) {
 
 export default function Devices({ onClose }) {
   const [selected, select] = useState(null);
+  const [files, setFiles] = useState([]);
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [ip, setIp] = useState('');
@@ -65,6 +68,7 @@ export default function Devices({ onClose }) {
   const active = data && data.role !== 'Off';
   const host = data?.trusted.find(peer => peer.id === selected);
   const canHost = active && data.role !== 'Host' && !data.pending;
+
   return <main className="devices">
     <header>
       <img width="46" height="46" alt="" src="/luma.svg" /> Devices
@@ -120,6 +124,8 @@ export default function Devices({ onClose }) {
               </div>
             </article>}
           </>)}
+        {data.shared && <article><h2>Native folder shared</h2>
+          <button onClick={() => run('unshare')}>Stop sharing</button></article>}
         {canHost && host && <Hosting key={host.id + host.address} peer={host} close={() => select(null)} />}
         <article>
           <h2>Trusted devices</h2>
@@ -128,11 +134,19 @@ export default function Devices({ onClose }) {
             <div><b>Device {peer.id.slice(0, 12)}</b><p>Last address · {peer.address}</p></div>
             {active && data.role !== 'Host' && !data.pending &&
               <button className="secondary" onClick={() => setAddress(peer.address)}>Use address</button>}
+            {canHost && <button disabled={files.includes(peer.id)} onClick={() => setFiles(old => [...old, peer.id])}>Files</button>}
+            {active && data.role !== 'Controller' && !data.pending && !data.shared && <ShareFolder peer={peer} run={run} />}
             {canHost && <button onClick={() => select(peer.id)}>Website</button>}
             <button onClick={() => run('revoke', peer.id)}>Revoke</button>
           </div>)}
         </article>
       </fieldset>
+      {canHost && files.map(id => {
+        const peer = data.trusted.find(p => p.id === id);
+        return peer && <Workspace key={id} peer={peer} hosts={data.trusted}
+          close={() => setFiles(old => old.filter(item => item !== id))} />;
+      })}
+      {active && data.role !== 'Controller' && !data.pending && <FtpHost key={data.local} data={data} run={run} />}
     </>}
   </main>;
 }

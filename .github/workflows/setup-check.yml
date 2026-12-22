@@ -1,7 +1,7 @@
 name: Latilume setup
 on:
   push:
-    branches: [testing, dev]
+    branches: [testing]
   pull_request:
     branches: [dev]
 permissions:

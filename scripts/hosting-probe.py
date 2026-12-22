@@ -20,7 +20,7 @@ def probe(host, port):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=["charging", "unplugged"])
+    parser.add_argument("profile", choices=["charging", "unplugged", "charging-8h"])
     args = parser.parse_args()
     url = urlsplit(input("Sample site URL (kept out of logs) ").strip())
     try:
@@ -33,15 +33,16 @@ def main():
         parser.error("Use the phone's private LAN URL")
     start = time.monotonic()
     passed = 0
-    for minute in range(31):
+    samples = 481 if args.profile == "charging-8h" else 31
+    for minute in range(samples):
         time.sleep(max(0, start + minute * 60 - time.monotonic()))
         before = time.monotonic()
         ok = probe(str(host), port)
         passed += int(ok)
         print(args.profile, minute, "PASS" if ok else "FAIL",
               round((time.monotonic() - before) * 1000), "ms", flush=True)
-    print(f"{passed}/31 samples passed. Stop hosting on the phone and verify port closure.")
-    return int(passed != 31)
+    print(f"{passed}/{samples} samples passed. Stop hosting on the phone and verify port closure.")
+    return int(passed != samples)
 
 
 if __name__ == "__main__":
