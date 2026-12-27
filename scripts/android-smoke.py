@@ -82,9 +82,10 @@ def launch():
 
 
 def devices(*required):
-    for _ in range(8):
+    for _ in range(12):
         tree = screen()
         if tree is None:
+            time.sleep(1)
             continue
         nodes = [node for node in tree.iter() if node.get("package") == package]
         labels = {node.get("text", "").strip().casefold(): node for node in nodes}
@@ -216,6 +217,7 @@ def pair_on_runner(legacy=False):
 
 def exercise_workspace():
     tap(home()["tools"])
+    time.sleep(2)
     tools = devices("all tools", "search tools", "files", "ftp server")
     tap(tools["files"])
     devices("done", "folder · inbox", "folder · projects")
