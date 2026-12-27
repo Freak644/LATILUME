@@ -30,6 +30,7 @@ keystore.properties
 .DS_Store
 Thumbs.db
 __pycache__/
+*.serena
 .venv/
 .serena/project.local.yml
 # Owner-provided design inputs
