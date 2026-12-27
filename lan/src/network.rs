@@ -27,6 +27,27 @@ pub fn interfaces() -> Vec<Net> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
+pub fn connection_profile(net: Net) -> Option<String> {
+    let device = if_addrs::get_if_addrs()
+        .ok()?
+        .into_iter()
+        .find(|i| i.ip() == std::net::IpAddr::V4(net.ip))?;
+    let index = std::fs::read_to_string(
+        std::path::Path::new("/sys/class/net")
+            .join(device.name)
+            .join("ifindex"),
+    )
+    .ok()?;
+    let index: u32 = index.trim().parse().ok()?;
+    let state = std::fs::read_to_string(format!("/run/NetworkManager/devices/{index}")).ok()?;
+    state
+        .lines()
+        .find_map(|line| line.strip_prefix("connection-uuid="))
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+}
+
 impl Net {
     pub fn broadcast(self) -> Ipv4Addr {
         (u32::from(self.ip) | !u32::from(self.mask)).into()

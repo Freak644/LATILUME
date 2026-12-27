@@ -194,10 +194,20 @@ impl Agent {
     }
 
     pub fn receive_site(&mut self, mut channel: Channel) -> Result<()> {
-        if self.hosting.owner != Some(channel.peer) {
-            return Err(DENIED);
-        }
         let net = self.net.ok_or(OFF)?;
+        let id = super::folder::hex(&channel.peer);
+        let permitted = self
+            .access
+            .active
+            .get(&id)
+            .is_some_and(|policy| policy.site && policy.network == self.network_scope(net));
+        if self.hosting.owner != Some(channel.peer) {
+            if self.hosting.owner.is_some() || !permitted {
+                return Err(DENIED);
+            }
+            self.hosting.owner = Some(channel.peer);
+            self.access.site_owner = Some(id);
+        }
         channel.send(READY)?;
         let mut req: Request = serde_json::from_slice(&channel.data()?).map_err(|_| FAILED)?;
         if req.operation == "start" {

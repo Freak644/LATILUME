@@ -34,6 +34,8 @@ internal object Pairing {
 
 class DevicesActivity : Activity() {
     companion object {
+        @Volatile var visible = false
+            private set
         private const val LAN = "android.permission.ACCESS_LOCAL_NETWORK"
         // Serialize shutdown and startup across activity recreation.
         private val worker = Pairing.worker
@@ -90,7 +92,7 @@ class DevicesActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(22), dp(18), dp(22), dp(24))
         }
-        page.label(getString(R.string.devices), true)
+        page.label(intent.getStringExtra("tool") ?: getString(R.string.devices), true)
         page.label(getString(R.string.lan_hint))
         status = page.label(getString(R.string.lan_disabled))
         status.setTextColor(getColor(R.color.accent))
@@ -99,16 +101,18 @@ class DevicesActivity : Activity() {
         controls = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         page.addView(controls)
         scroll.addView(page)
-        setContentView(scroll)
+        setWorkspacePage(scroll)
     }
 
     override fun onStart() {
         super.onStart()
+        visible = true
         active = true
         command("tick")
     }
 
     override fun onStop() {
+        visible = false
         active = false
         generation++
         handler.removeCallbacks(poll)
@@ -117,6 +121,230 @@ class DevicesActivity : Activity() {
         val directory = noBackupFilesDir.path
         worker.execute { runCatching { Pairing.execute(directory, "leave", "") } }
         super.onStop()
+    }
+
+    private var previouslyStartedFtp = false
+
+    private fun startFtp(options: String) {
+        val info = android.app.ActivityManager.MemoryInfo()
+        getSystemService(android.app.ActivityManager::class.java)!!.getMemoryInfo(info)
+        if (!ftpMemoryAvailable(info.lowMemory, info.availMem, JSONObject(options).getInt("limit"))) {
+            AlertDialog.Builder(this).setMessage("Check the client limit and available memory.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        FtpService.pending = options
+        try {
+            startForegroundService(Intent(this, FtpService::class.java).setAction("start"))
+            previouslyStartedFtp = true
+        } catch (_: RuntimeException) {
+            FtpService.pending = null
+            status.text = "FTP service unavailable."
+        }
+    }
+
+    private fun configureFtp(ip: String, volumes: org.json.JSONArray, requester: String?, policy: JSONObject?) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
+            return
+        }
+        val manager = getSystemService(NotificationManager::class.java)!!
+        if (!manager.areNotificationsEnabled() ||
+            manager.getNotificationChannel("ftp")?.importance == NotificationManager.IMPORTANCE_NONE) {
+            AlertDialog.Builder(this).setMessage("Enable FTP notifications in Settings first.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(6), dp(18), dp(6))
+        }
+        form.label("FTP exposes passwords and files unencrypted. Use a unique password. Start only if you trust the LAN on $ip.")
+        val exports=policy?.optJSONArray("ftp")
+        val approved=if(exports==null) emptySet() else (0 until exports.length()).map {exports.getString(it)}.toSet()
+        val future=policy?.optBoolean("future_ftp")==true
+        val limited=approved.isNotEmpty() || future
+        val localFolders=if(limited) emptyList() else sharedFolders
+        val choices = (0 until volumes.length()).map { volumes.getJSONObject(it) }.filter {
+            !limited || it.getString("id") in approved || (future && it.optBoolean("removable"))
+        }
+        if(limited && choices.isEmpty()) {status.text="Approved FTP volume unavailable. Review volume permissions.";return}
+        val labels = localFolders + choices.map { it.getString("label") }
+        val ids = localFolders + choices.map { it.getString("id") }
+        val pref = getSharedPreferences("ftp-export", MODE_PRIVATE)
+        val key = requester ?: "local"
+        val folder = Spinner(this).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, labels)
+            setSelection(ids.indexOf(pref.getString(key,null)).coerceAtLeast(0))
+        }
+        form.addView(folder)
+        fun entry(title: String, initial: String, type: Int) = EditText(this).apply {
+            hint = title
+            inputType = type
+            setSingleLine()
+            isSaveEnabled = false
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+            setText(initial)
+            form.label(title)
+            form.addView(this)
+        }
+        val user = entry("Username", "latilume", InputType.TYPE_CLASS_TEXT)
+        val secret = entry("Unique password (12+ characters)", java.util.UUID.randomUUID().toString().take(16),
+            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
+        val port = entry("Port", "2121", InputType.TYPE_CLASS_NUMBER)
+        val limit = entry("Client limit (1–16)", "4", InputType.TYPE_CLASS_NUMBER)
+        val write = android.widget.CheckBox(this).apply { text = "Allow changes, replacement and deletion"; isEnabled = !limited || policy?.optBoolean("ftpWrite")==true }
+        form.addView(write)
+        val dialog = AlertDialog.Builder(this).setTitle("Unencrypted FTP")
+            .setView(ScrollView(this).apply { addView(form) })
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton("Trust LAN and start") { _, _ ->
+                val name = user.text.toString()
+                val number = port.text.toString().toIntOrNull() ?: 0
+                if (!name.matches(Regex("[A-Za-z0-9_.-]{1,64}")) || name.lowercase() in listOf("ftp", "anonymous") ||
+                    secret.text.toString().toByteArray().size !in 12..128 || number !in 1024..65535 || number == 42561) {
+                    AlertDialog.Builder(this).setMessage("Use a named account, unique password and port 1024–65535 except 42561.")
+                        .setPositiveButton("OK", null).show()
+                } else {
+                    pref.edit().putString(key,ids[folder.selectedItemPosition]).apply()
+                    startFtp(JSONObject().put("ip", ip).put("trusted", true).put("label", folder.selectedItem.toString())
+                        .put("requester", requester).put("volume", choices.getOrNull(folder.selectedItemPosition - localFolders.size)?.getString("id"))
+                        .put("user", name).put("password", secret.text.toString()).put("port", number)
+                        .put("limit", limit.text.toString().toIntOrNull() ?: 0).put("write", write.isChecked).toString())
+                }
+            }.create()
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.show()
+    }
+
+    private fun ftpControls(data: JSONObject) {
+        val ftp = data.optJSONObject("ftp")
+        if (ftp == null) {
+            if (!data.isNull("ftpRequest")) {
+                controls.label("Device " + data.getString("ftpRequest").take(12) + " requests unencrypted FTP. Only you can start it.")
+                button("Decline request") { command("ftp_deny") }
+            }
+            button("FTP server") {
+                val requester = data.optString("ftpRequest").takeIf { !data.isNull("ftpRequest") }
+                val peers=data.getJSONArray("trusted")
+                val policy=(0 until peers.length()).map {peers.getJSONObject(it)}.find {it.getString("id")==requester}?.optJSONObject("policy")
+                configureFtp(data.getString("local"),data.getJSONArray("volumes"),requester,policy)
+            }
+            if (previouslyStartedFtp && data.isNull("ftpRequest")) {
+                button("Restart unencrypted FTP") { configureFtp(data.getString("local"),data.getJSONArray("volumes"),null,null) }
+            }
+        } else {
+            button("Stop FTP") { command("ftp_stop") }
+            controls.label("Unencrypted FTP · " + ftp.getString("address"), true)
+            val clients = ftp.getJSONArray("clients")
+            controls.label((if (ftp.getBoolean("write")) "Read/write" else "Read only") +
+                " · Clients " + clients.length() + "/" + ftp.getInt("limit"))
+            for (i in 0 until clients.length()) {
+                val client = clients.getJSONObject(i)
+                val id = client.getLong("id")
+                controls.label(client.getString("activity") + " · " + client.getLong("bytes") + " bytes")
+                button("Disconnect $id") { command("ftp_disconnect", id.toString()) }
+            }
+            val events = ftp.getJSONArray("logs")
+            for (i in 0 until events.length()) controls.label(events.getString(i))
+        }
+    }
+
+    private fun startFileAccess(grant: String? = null) {
+        val manager = getSystemService(NotificationManager::class.java)!!
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 2)
+            return
+        }
+        if (!manager.areNotificationsEnabled() || manager.getNotificationChannel("files")?.importance == NotificationManager.IMPORTANCE_NONE) {
+            status.text = "Enable file access notifications in Settings."
+            return
+        }
+        try {
+            startForegroundService(Intent(this, FileAccessService::class.java).setAction("enable").putExtra("grant", grant))
+        } catch (_: RuntimeException) {
+            status.text = "File access unavailable. Check notification and background settings."
+        }
+    }
+
+    private fun storageSettings() {
+        AlertDialog.Builder(this).setTitle("Access shared storage")
+            .setMessage("Allow Latilume to manage shared files using Android Settings. Then choose which volumes each paired device can read or change. You can also use Inbox and Projects without granting whole-storage access.")
+            .setNegativeButton("Cancel", null).setPositiveButton("Open settings") { _, _ ->
+                val intent = Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    android.net.Uri.parse("package:$packageName"))
+                runCatching { startActivity(intent) }.onFailure { status.text = "Open Settings → Special app access → All files access → Latilume." }
+            }.show()
+    }
+
+    private fun reviewVolumes(id: String, data: JSONObject) {
+        val volumes = data.getJSONArray("volumes")
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        form.label("Select shared files for this controller on " + data.getString("local") + ". Protected Android directories and hidden files are excluded.")
+        fun check(label: String) = android.widget.CheckBox(this).also { it.text = label; form.addView(it) }
+        val choices = (0 until volumes.length()).map { volumes.getJSONObject(it) }.map {
+            it.getString("id") to check(it.getString("label"))
+        }
+        val write = check("Allow changes")
+        val delete = check("Allow deletion")
+        form.label("Separate FTP export scope. Each remote activation requires confirmation on this phone.")
+        val exports=(0 until volumes.length()).map { volumes.getJSONObject(it) }.map {
+            it.getString("id") to check("FTP · "+it.getString("label"))
+        }
+        val ftpWrite=check("Allow FTP changes and deletion")
+        val futureFtp=check("Include newly inserted SD cards for FTP")
+        val site = check("Allow a static website on this LAN")
+        val future = check("Include newly inserted SD cards")
+        val remember = check(if (data.optBoolean("canRemember")) "Remember for this network connection" else "Session only · network identity unavailable").apply { isEnabled = data.optBoolean("canRemember") }
+        val auto = check("Resume these grants when Latilume opens on this trusted connection").apply { isEnabled = false }
+        remember.setOnCheckedChangeListener { _, checked -> auto.isEnabled=checked; if(!checked) auto.isChecked=false }
+        AlertDialog.Builder(this).setTitle("Permissions · " + id.take(12))
+            .setView(ScrollView(this).apply { addView(form) }).setNegativeButton("Cancel", null)
+            .setNeutralButton("Revoke access") { _, _ -> command("revoke_access", id) }
+            .setPositiveButton("Apply access") { _, _ ->
+                val read = org.json.JSONArray(choices.filter { it.second.isChecked }.map { it.first })
+                startFileAccess(JSONObject().put("id", id).put("network", data.getString("scope"))
+                    .put("read", read).put("write", write.isChecked).put("delete", write.isChecked && delete.isChecked)
+                    .put("ftp",org.json.JSONArray(exports.filter { it.second.isChecked }.map { it.first }))
+                    .put("ftpWrite",ftpWrite.isChecked).put("future_ftp",futureFtp.isChecked)
+                    .put("auto", auto.isChecked && remember.isChecked).put("site", site.isChecked).put("future", future.isChecked).put("remember", remember.isChecked).toString())
+            }.show()
+    }
+
+    private fun shareFolder(id: String) {
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        form.label("Allow reading until you leave Devices. Existing files, trash and pending uploads count toward the quota in MB.")
+        val picker = Spinner(this).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, sharedFolders)
+        }
+        val quota = EditText(this).apply {
+            hint = "Quota in MB"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setText("500")
+        }
+        val write = android.widget.CheckBox(this).apply { text = "Allow uploads, rename and restore" }
+        val delete = android.widget.CheckBox(this).apply { text = "Allow trash and replacement" }
+        form.addView(picker)
+        form.addView(quota)
+        form.addView(write)
+        form.addView(delete)
+        AlertDialog.Builder(this).setTitle("Share with ${id.take(12)}?")
+            .setView(form).setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton("Share folder") { _, _ ->
+                val limit = quota.text.toString().toIntOrNull() ?: 0
+                if (limit !in 1..1000000 || (delete.isChecked && !write.isChecked)) {
+                    AlertDialog.Builder(this).setMessage("Use 1–1000000 MB. Trash requires write access.")
+                        .setPositiveButton(android.R.string.ok, null).show()
+                } else {
+                    command("share", JSONObject().put("id", id).put("label", picker.selectedItem.toString())
+                        .put("quota", limit).put("write", write.isChecked).put("delete", delete.isChecked).toString())
+                }
+            }.show()
     }
 
     private fun allowHosting(id: String) {
@@ -163,6 +391,8 @@ class DevicesActivity : Activity() {
         val directory = noBackupFilesDir.path
         worker.execute {
             val result = runCatching {
+                refreshNetworkProfile()
+                if (action == "tick") refreshVolumes()
                 JSONObject(Pairing.execute(directory, action, argument))
             }.getOrNull()
             handler.post {
@@ -202,6 +432,10 @@ class DevicesActivity : Activity() {
         else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         var address: EditText? = null
         if (role == "Off") {
+            previouslyStartedFtp = false
+            button("My shared folders") {
+                startActivity(Intent(this, FoldersActivity::class.java))
+            }
             val interfaces = data.getJSONArray("interfaces")
             when {
                 !allowed -> {
@@ -215,14 +449,20 @@ class DevicesActivity : Activity() {
                     selector.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, ips)
                     controls.addView(selector, -1, dp(52))
                     controls.label(getString(R.string.role_hint))
-                    for (choice in listOf("Controller", "Host", "Hybrid")) {
-                        button(choice) { command(choice, selector.selectedItem.toString()) }
+                    for ((label, choice) in listOf("Set up as a host" to "Host", "Use this device as a controller" to "Controller", "Use both" to "Hybrid")) {
+                        button(label) { command(choice, selector.selectedItem.toString()) }
                     }
                 }
             }
         } else {
             controls.label(getString(R.string.local_role, role, data.getString("local")), true)
             button(getString(R.string.stop_lan)) { command("stop") }
+            if (role != "Controller" && pending == null && allowed) {
+                if (!android.os.Environment.isExternalStorageManager()) button("Allow shared storage access") { storageSettings() }
+                if (data.optInt("fileGrants") > 0) button("Pause file access") { command("pause_access") }
+                else if (data.optInt("remembered") > 0) button("Resume approved file access") { startFileAccess() }
+                ftpControls(data)
+            }
             val hosting = data.optJSONObject("hosting")
             if (hosting != null) {
                 controls.label("LAN hosting · ${hosting.getString("health")}", true)
@@ -241,6 +481,10 @@ class DevicesActivity : Activity() {
                 if (role != "Host") address = controller(data)
             }
         }
+        if (!data.isNull("shared")) {
+            controls.label("Sharing " + data.getString("shared"), true)
+            button("Stop sharing") { command("unshare") }
+        }
         controls.label(getString(R.string.trusted), true)
         val trusted = data.getJSONArray("trusted")
         if (trusted.length() == 0) controls.label(getString(R.string.no_peers))
@@ -254,6 +498,10 @@ class DevicesActivity : Activity() {
             }
             if ((role == "Host" || role == "Hybrid") && pending == null && data.isNull("hosting") && allowed) {
                 button("Allow hosting") { allowHosting(id) }
+            }
+            if ((role == "Host" || role == "Hybrid") && pending == null && data.isNull("shared") && allowed) {
+                if (data.getJSONArray("volumes").length() > 0) button("Volume permissions") { reviewVolumes(id, data) }
+                button("Share files") { shareFolder(id) }
             }
             button(getString(R.string.revoke)) { command("revoke", id) }
         }

@@ -10,13 +10,13 @@
     <string name="show_name">Show system name</string>
     <string name="space">%1$s available of %2$s</string>
     <string name="devices">Devices</string>
-    <string name="lan_hint">Only enable access on a network you trust. Pairing shares no resources. Leaving stops LAN unless you grant a hosting session.</string>
+    <string name="lan_hint">Only enable access on a network you trust. Pairing shares no resources. Approved background sharing has a visible notification with a local Stop or Pause control.</string>
     <string name="lan_disabled">LAN access is off.</string>
     <string name="allow_lan">Allow local network access</string>
     <string name="lan_denied">Access is off. You can change it in app permissions.</string>
     <string name="lan_failure">Device controls unavailable. Close Latilume and try again.</string>
     <string name="no_network">No private IPv4 network available. Connect to Wi-Fi.</string>
-    <string name="role_hint">Controller finds hosts. Host accepts requests. Hybrid does both.</string>
+    <string name="role_hint">Select a trusted local address, then choose how to use this device.</string>
     <string name="stop_lan">Stop LAN</string>
     <string name="local_role">%1$s · %2$s</string>
     <string name="open_pairing">Open pairing</string>

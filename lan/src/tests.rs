@@ -186,6 +186,37 @@ fn emulator_peer() {
     // The emulator console forwards these runner-loopback ports to the phone.
     let mut signal = [0; 1];
     control.read_exact(&mut signal).unwrap();
+    if signal == *b"L" {
+        // The pinned v0.4.0 APK can pair and reconnect with this controller.
+        // Its trust database must still load after upgrading and rolling back.
+        return;
+    }
+    assert_eq!(signal, *b"S");
+    {
+        use sha2::{Digest, Sha256};
+        let stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, 42562)).unwrap();
+        let channel = Channel::open(stream, &host.keys.secret, true).unwrap();
+        assert_eq!(channel.peer, host.keys.peers[0].key);
+        let mut files = files::Client::start(channel, host.keys.peers[0].id()).unwrap();
+        let (listing, _) = files.call(&json!({"op":"list","path":""}), &[]).unwrap();
+        assert_eq!(listing["write"], true);
+        assert_eq!(listing["delete"], false);
+        let bytes = b"Latilume Android storage";
+        let hash = folder::hex(&Sha256::digest(bytes));
+        let command = |op| json!({"op":op,"root":listing["root"],"path":"verified.txt","hash":hash,"offset":0});
+        assert_eq!(
+            files.call(&command("append"), bytes).unwrap().0["written"],
+            bytes.len()
+        );
+        assert_eq!(files.call(&command("commit"), &[]).unwrap().0, json!({}));
+        assert_eq!(files.call(&command("read"), &[]).unwrap().1, bytes);
+        assert!(files
+            .call(&command("trash"), &[])
+            .unwrap()
+            .0
+            .get("error")
+            .is_some());
+    }
     let send = |op| {
         let stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, 42562)).unwrap();
         let channel = Channel::open(stream, &host.keys.secret, true).unwrap();
@@ -276,8 +307,622 @@ fn granted_site_lifecycle() {
         request(&mut phone, "start", port).unwrap()["health"],
         "Running"
     );
+    phone.apply("end_hosting", "").unwrap();
+    assert!(std::net::TcpStream::connect((ip, port)).is_err());
+    phone
+        .approve(json!({"id":peer,"network":access::scope(subnet(6)),"site":true,"remember":true}))
+        .unwrap();
+    assert_eq!(
+        request(&mut phone, "start", port).unwrap()["health"],
+        "Running"
+    );
+    phone.apply("pause_access", "").unwrap();
+    assert!(std::net::TcpStream::connect((ip, port)).is_err());
+    assert!(request(&mut phone, "status", port).is_err());
+    phone.apply("resume_access", "").unwrap();
+    assert_eq!(
+        request(&mut phone, "start", port).unwrap()["health"],
+        "Running"
+    );
     phone.apply("revoke", &peer).unwrap();
     assert!(std::net::TcpStream::connect((ip, port)).is_err());
     assert!(phone.hosting.owner.is_none());
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn pinned_folder_and_interrupted_move() {
+    use folder::Folder;
+    let base = std::env::temp_dir().join(format!("latilume-pinned-{}", std::process::id()));
+    fs::create_dir_all(base.join("nested")).unwrap();
+    fs::write(base.join("nested/file"), b"original").unwrap();
+    let f = Folder::new(&base, true, true, 18).unwrap();
+    let run = |q: Value, bytes: &[u8]| {
+        let mut q = q;
+        q["root"] = json!(f.id);
+        f.run(&q, bytes).map(|v| v.0)
+    };
+    for path in [
+        "..",
+        "nested/../nested",
+        "nested//",
+        "/",
+        "nested/.",
+        "a\\b",
+    ] {
+        assert!(run(json!({"op":"list","path":path}), &[]).is_err());
+    }
+    std::os::unix::fs::symlink(&base, base.join("link")).unwrap();
+    assert!(run(json!({"op":"list","path":"link"}), &[]).is_err());
+    fs::remove_file(base.join("link")).unwrap();
+    fs::hard_link(base.join("nested/file"), base.join("link")).unwrap();
+    assert!(run(json!({"op":"hash","path":"link"}), &[]).is_err());
+    fs::remove_file(base.join("link")).unwrap();
+    let original = run(json!({"op":"hash","path":"nested"}), &[]).unwrap();
+    let op =
+        |op: &str| json!({"op":op,"path":"nested/file","hash":"bad","offset":0,"replace":true});
+    run(op("append"), b"incomplete").unwrap();
+    assert_eq!(run(op("offset"), &[]).unwrap()["offset"], 10);
+    assert!(run(op("append"), b"more").unwrap_err().contains("quota"));
+    assert!(run(op("commit"), &[]).is_err());
+    run(op("discard"), &[]).unwrap();
+    assert_eq!(fs::read(base.join("nested/file")).unwrap(), b"original");
+    fs::write(base.join("nested/file"), b"modified").unwrap();
+    assert!(run(
+        json!({"op":"trash","path":"nested","hash":original["hash"]}),
+        &[]
+    )
+    .is_err());
+    run(json!({"op":"rename","path":"nested","to":"new"}), &[]).unwrap();
+    run(json!({"op":"trash","path":"new"}), &[]).unwrap();
+    run(json!({"op":"restore","path":"new"}), &[]).unwrap();
+    assert_eq!(fs::read(base.join("new/file")).unwrap(), b"modified");
+    let readonly = Folder::new(&base, false, false, 0).unwrap();
+    for op in [
+        "append", "restore", "trash", "rename", "mkdir", "discard", "commit",
+    ] {
+        assert!(readonly
+            .run(
+                &json!({"op":op,"root":readonly.id,"path":"new","to":"fresh"}),
+                &[]
+            )
+            .is_err());
+    }
+    // Replacement also checks the old destination after an interruption.
+    let before = run(json!({"op":"hash","path":"new/file"}), &[]).unwrap();
+    let mut swap = json!({"op":"append","path":"new/file","offset":0,"hash":before["hash"]});
+    run(swap.clone(), b"modified").unwrap();
+    fs::write(base.join("new/file"), b"updated").unwrap();
+    swap["op"] = json!("commit");
+    swap["replace"] = json!(true);
+    swap["previous"] = before["hash"].clone();
+    assert!(run(swap.clone(), &[]).is_err());
+    assert_eq!(fs::read(base.join("new/file")).unwrap(), b"updated");
+    swap["previous"] = run(json!({"op":"hash","path":"new/file"}), &[]).unwrap()["hash"].clone();
+    run(swap, &[]).unwrap();
+    assert_eq!(fs::read(base.join("new/file")).unwrap(), b"modified");
+    f.revoke();
+    assert!(run(json!({"op":"list","path":""}), &[]).is_err());
+    assert!(run(json!({"op":"mkdir","path":"late"}), &[]).is_err());
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn encrypted_upload_resume_download_and_revocation() {
+    let root = std::env::temp_dir().join(format!("latilume-files-{}", std::process::id()));
+    let local = root.join("local");
+    fs::create_dir_all(local.join("dir")).unwrap();
+    let mut client = Agent::open(&root.join("controller")).unwrap();
+    let mut phone = Agent::open(&root.join("phone")).unwrap();
+    client.start(Role::Controller, subnet(7)).unwrap();
+    phone.start(Role::Host, subnet(8)).unwrap();
+    phone.apply("invite", "").unwrap();
+    exchange(&mut client, &mut phone, "pair").unwrap();
+    let own = client.pending.as_ref().unwrap().channel.display.clone();
+    let other = phone.pending.as_ref().unwrap().channel.display.clone();
+    client.apply("confirm", &other).unwrap();
+    phone.apply("confirm", &own).unwrap();
+    client.apply("tick", "").unwrap();
+    phone.apply("tick", "").unwrap();
+    let peer = client.keys.peers[0].id();
+    let folder = folder::Folder::new(&local, true, true, 0).unwrap();
+    let local_id = folder.id.clone();
+    client
+        .folders
+        .insert(peer.clone(), std::sync::Arc::new(folder));
+    let cfg = json!({"id":phone.keys.peers[0].id(),"label":"Inbox","write":true,"delete":true,"quota":10});
+    let call = |phone: &mut Agent, client: &mut Agent, remote: bool, q: Value| {
+        let arg = json!({"peer":peer,"remote":remote,"request":q}).to_string();
+        thread::scope(|s| {
+            let t = s.spawn(|| client.prepare(&arg).and_then(files::Operation::run));
+            while !t.is_finished() {
+                let _ = phone.apply("tick", "");
+                thread::sleep(Duration::from_millis(1));
+            }
+            t.join().unwrap()
+        })
+    };
+    let list = json!({"op":"list","path":""});
+    assert!(call(&mut phone, &mut client, true, list.clone()).is_err());
+    phone.share(&root, &cfg.to_string()).unwrap();
+    let remote_id = call(&mut phone, &mut client, true, list.clone()).unwrap()["root"].clone();
+    call(
+        &mut phone,
+        &mut client,
+        true,
+        json!({"op":"mkdir","root":remote_id,"path":"dir"}),
+    )
+    .unwrap();
+    let data = vec![42u8; 2_000_123];
+    fs::write(local.join("dir/file"), &data).unwrap();
+    for remote in [false, true] {
+        let (src, dst, to) = if remote {
+            (remote_id.clone(), json!(local_id), "copy")
+        } else {
+            (json!(local_id), remote_id.clone(), "dir/file")
+        };
+        let hash = call(
+            &mut phone,
+            &mut client,
+            remote,
+            json!({"op":"hash","root":src,"path":"dir/file"}),
+        )
+        .unwrap()["hash"]
+            .clone();
+        let mut n = 0;
+        while n < data.len() {
+            let r = call(
+                &mut phone,
+                &mut client,
+                remote,
+                json!({"op":"pump","source":{"root":src,"path":"dir/file","offset":n},
+                "dest":{"root":dst,"hash":hash,"path":to,"offset":n}}),
+            )
+            .unwrap();
+            n += r["written"].as_u64().unwrap() as usize;
+            if n == folder::BLOCK {
+                client.sessions.remove(&peer).unwrap().close();
+                assert_eq!(
+                    call(
+                        &mut phone,
+                        &mut client,
+                        !remote,
+                        json!({"op":"offset","root":dst,"path":to,"hash":hash})
+                    )
+                    .unwrap()["offset"],
+                    n
+                );
+            }
+        }
+        let done = call(
+            &mut phone,
+            &mut client,
+            !remote,
+            json!({"op":"commit","root":dst,"path":to,"hash":hash}),
+        )
+        .unwrap();
+        assert!(done.get("error").is_none());
+    }
+    assert_eq!(fs::read(local.join("copy")).unwrap(), data);
+    phone.apply("unshare", "").unwrap();
+    assert!(call(&mut phone, &mut client, true, list).is_err());
+    fs::create_dir_all(root.join("Documents")).unwrap();
+    fs::create_dir_all(root.join("Pictures")).unwrap();
+    phone.set_volumes(access::libraries(&root)).unwrap();
+    let doc = phone
+        .access
+        .volumes
+        .iter()
+        .find(|(_, v)| v.label == "Documents")
+        .unwrap()
+        .0
+        .clone();
+    phone
+        .approve(json!({"id":cfg["id"],"network":access::scope(subnet(8)),"read":[doc]}))
+        .unwrap();
+    let catalog = call(
+        &mut phone,
+        &mut client,
+        true,
+        json!({"op":"list","path":""}),
+    )
+    .unwrap();
+    assert_eq!(catalog["items"].as_array().unwrap().len(), 1);
+    assert_eq!(catalog["items"][0]["name"], "Documents");
+    let contents = call(
+        &mut phone,
+        &mut client,
+        true,
+        json!({"op":"list","path":"Documents"}),
+    )
+    .unwrap();
+    assert_eq!(contents["write"], false);
+    assert!(call(
+        &mut phone,
+        &mut client,
+        true,
+        json!({"op":"list","path":"Pictures"})
+    )
+    .unwrap()
+    .get("error")
+    .is_some());
+    assert!(call(
+        &mut phone,
+        &mut client,
+        true,
+        json!({"op":"mkdir","path":"Documents/blocked","root":contents["root"]})
+    )
+    .unwrap()
+    .get("error")
+    .is_some());
+    phone.revoke_access(cfg["id"].as_str().unwrap()).unwrap();
+    assert!(call(
+        &mut phone,
+        &mut client,
+        true,
+        json!({"op":"list","path":"Documents"})
+    )
+    .is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn standard_ftp_clients() {
+    use std::os::unix::fs::symlink;
+    use std::process::Command;
+    let root = std::env::temp_dir().join(format!("latilume-ftp-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    symlink(root.parent().unwrap(), root.join("outside")).unwrap();
+    let net = subnet(31);
+    let port = TcpListener::bind((net.ip, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut q = json!({"user":"fixture","password":folder::hex(&channel::identity().unwrap()),"port":port,"ip":net.ip,"limit":3,"write":true,"trusted":true});
+    let start = |q: &Value| {
+        ftp::Server::start(
+            net,
+            folder::Folder::new(&root, q["write"] == true, true, 0).unwrap(),
+            q,
+        )
+    };
+    for (field, value) in [
+        ("user", json!("anonymous")),
+        ("password", json!("short")),
+        ("trusted", json!(false)),
+        ("limit", json!(0)),
+        ("ip", json!("127.0.0.1")),
+    ] {
+        let mut invalid = q.clone();
+        invalid[field] = value;
+        assert!(start(&invalid).is_err())
+    }
+    for mode in ["write", "readonly", "stop", "resume"] {
+        q["write"] = json!(mode != "readonly");
+        let server = start(&q).unwrap();
+        let mut process = Command::new("python3")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/ftp.py"))
+            .arg(mode)
+            .env("FTP_TEST_CONFIG", q.to_string())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut stopped = false;
+        let mut disconnected = false;
+        let mut server = Some(server);
+        loop {
+            if let Some(status) = process.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            if Instant::now() > deadline {
+                let _ = process.kill();
+                panic!("FTP fixture timeout")
+            }
+            if let Some(s) = &server {
+                let report = s.report();
+                assert!(!report.to_string().contains(q["password"].as_str().unwrap()));
+                assert!(!report.to_string().contains("fixture"));
+                for c in report["clients"].as_array().unwrap() {
+                    if c["activity"] == "Uploading" && c["bytes"].as_u64().unwrap() > 0 {
+                        if mode == "stop" {
+                            stopped = true;
+                        }
+                        if mode == "write" && root.join("disconnect").exists() && !disconnected {
+                            s.disconnect(c["id"].as_u64().unwrap());
+                            disconnected = true;
+                        }
+                    }
+                }
+            }
+            if stopped {
+                server = None;
+            }
+            thread::sleep(Duration::from_millis(5))
+        }
+        if mode == "stop" {
+            assert!(stopped);
+        }
+        if mode == "write" {
+            assert!(disconnected);
+        }
+        drop(server);
+        assert!(std::net::TcpStream::connect((net.ip, port)).is_err());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn eight_encrypted_hosts_isolate_slow_peers_and_relay_moves() {
+    let base = std::env::temp_dir().join(format!("latilume-eight-{}", std::process::id()));
+    let mut controller = Agent::open(&base.join("controller")).unwrap();
+    controller.start(Role::Controller, subnet(9)).unwrap();
+    let mut hosts = vec![];
+    let mut ids = vec![];
+    let mut configs = vec![];
+    for n in 10..18 {
+        let home = base.join(n.to_string());
+        let mut host = Agent::open(&home).unwrap();
+        host.start(Role::Host, subnet(n)).unwrap();
+        host.apply("invite", "").unwrap();
+        exchange(&mut controller, &mut host, "pair").unwrap();
+        let a = controller.pending.as_ref().unwrap().channel.display.clone();
+        let b = host.pending.as_ref().unwrap().channel.display.clone();
+        controller.apply("confirm", &b).unwrap();
+        host.apply("confirm", &a).unwrap();
+        controller.apply("tick", "").unwrap();
+        host.apply("tick", "").unwrap();
+        let cfg=json!({"id":host.keys.peers[0].id(),"label":"Inbox","write":n!=17,"delete":true,"quota":n}).to_string();
+        host.share(&home, &cfg).unwrap();
+        fs::write(home.join("Shared/Inbox/sample"), [n; 1024]).unwrap();
+        configs.push(cfg);
+        ids.push(controller.keys.peers.last().unwrap().id());
+        hosts.push(host);
+    }
+    if std::env::var_os("LATILUME_MEASURE_FIXTURE").is_some() {
+        if let Ok(status) = fs::read_to_string("/proc/self/status") {
+            if let Some(reading) = status.lines().find(|line| line.starts_with("VmRSS:")) {
+                println!("Eight paired hosts idle {reading}");
+            }
+        }
+    }
+    let request = |idx: usize, partner: Option<usize>, request: Value| {
+        json!({"peer":ids[idx],"partner":partner.map(|n|&ids[n]),"remote":true,"request":request})
+            .to_string()
+    };
+    let list = |n| request(n, None, json!({"op":"list","path":""}));
+    let mut clients = Vec::new();
+    for n in 0..8 {
+        clients.push(controller.prepare(&list(n)).unwrap());
+    }
+    let roots = thread::scope(|scope| {
+        let calls: Vec<_> = clients
+            .into_iter()
+            .map(|op| scope.spawn(move || op.run().unwrap()))
+            .collect();
+        while calls.iter().any(|t| !t.is_finished()) {
+            for host in &mut hosts {
+                let _ = host.apply("tick", "");
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        calls
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(controller.sessions.len(), 8);
+    for (i, root) in roots.iter().enumerate() {
+        assert_eq!(root["quota"], (10 + i) * 1_000_000);
+        assert_eq!(root["write"], i != 7);
+        assert_eq!(root["items"][0]["name"], "sample");
+    }
+    // Disconnect one session and deliberately leave its next handshake
+    // unanswered while two other peers perform a complete verified move.
+    hosts[0].apply("unshare", "").unwrap();
+    controller.sessions.remove(&ids[0]).unwrap().close();
+    let stalled = controller.prepare(&list(0)).unwrap();
+    let slow = thread::spawn(move || stalled.run());
+    let withheld = loop {
+        if let Ok((s, _)) = hosts[0].listener.as_ref().unwrap().accept() {
+            break s;
+        }
+        assert!(!slow.is_finished());
+        thread::sleep(Duration::from_millis(1));
+    };
+    let mut call = |n, other, q| {
+        controller
+            .prepare(&request(n, other, q))
+            .unwrap()
+            .run()
+            .unwrap()
+    };
+    let a = &roots[1]["root"];
+    let b = &roots[2]["root"];
+    let hash = call(1, None, json!({"op":"hash","path":"sample","root":a}))["hash"].clone();
+    assert_eq!(
+        call(
+            1,
+            Some(2),
+            json!({"op":"pump","source":{"path":"sample","root":a,"offset":0},
+        "dest":{"path":"received","root":b,"offset":0,"hash":hash}})
+        )["written"],
+        1024
+    );
+    assert_eq!(
+        call(
+            2,
+            None,
+            json!({"op":"commit","path":"received","root":b,"hash":hash})
+        ),
+        json!({})
+    );
+    assert_eq!(
+        call(2, None, json!({"op":"hash","path":"received","root":b}))["hash"],
+        hash
+    );
+    assert_eq!(
+        call(
+            1,
+            None,
+            json!({"op":"trash","path":"sample","root":a,"hash":hash})
+        ),
+        json!({})
+    );
+    assert_eq!(
+        call(1, None, json!({"op":"restore","path":"sample","root":a})),
+        json!({})
+    );
+    assert!(call(
+        7,
+        None,
+        json!({"op":"mkdir","path":"denied","root":roots[7]["root"]})
+    )
+    .get("error")
+    .is_some());
+    assert!(!slow.is_finished());
+    drop(withheld);
+    assert!(slow.join().unwrap().is_err());
+    hosts[0].share(&base.join("10"), &configs[0]).unwrap();
+    let retry = controller.prepare(&list(0)).unwrap();
+    let recover = thread::spawn(move || retry.run());
+    while !recover.is_finished() {
+        let _ = hosts[0].apply("tick", "");
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(recover.join().unwrap().unwrap()["root"], roots[0]["root"]);
+    assert_eq!(
+        fs::read(base.join("12/Shared/Inbox/received")).unwrap(),
+        [11; 1024]
+    );
+    let secret = controller.keys.secret;
+    let ask = thread::spawn(move || {
+        let mut channel =
+            Channel::open(subnet(9).connect(subnet(10).ip).unwrap(), &secret, true).unwrap();
+        channel.send(ASK_FTP).unwrap();
+        assert_eq!(channel.receive().unwrap(), READY);
+    });
+    while !ask.is_finished() {
+        let _ = hosts[0].apply("tick", "");
+        thread::sleep(Duration::from_millis(2));
+    }
+    ask.join().unwrap();
+    assert!(hosts[0].ftp_request.is_some() && hosts[0].ftp.is_none());
+    hosts[0].apply("ftp_deny", "").unwrap();
+    assert!(hosts[0].ftp_request.is_none() && hosts[0].ftp.is_none());
+    let net = subnet(10);
+    let port = TcpListener::bind((net.ip, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    hosts[0].ftp=Some(ftp::Server::start(net,folder::Folder::new(&base.join("10/Shared/Inbox"),false,false,0).unwrap(),
+        &json!({"ip":net.ip,"port":port,"trusted":true,"limit":1,"user":"fixture","password":folder::hex(&channel::identity().unwrap()),"write":false})).unwrap());
+    let ask = thread::spawn(move || {
+        let mut channel = Channel::open(subnet(9).connect(net.ip).unwrap(), &secret, true).unwrap();
+        channel.send(ASK_FTP).unwrap();
+        assert_eq!(channel.receive().unwrap(), FTP_RUNNING);
+    });
+    while !ask.is_finished() {
+        let _ = hosts[0].apply("tick", "");
+        thread::sleep(Duration::from_millis(2));
+    }
+    ask.join().unwrap();
+    assert!(hosts[0].ftp_request.is_none());
+    controller.stop();
+    drop(hosts);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn remembered_library_grants_follow_controller_network_and_volume() {
+    let base = std::env::temp_dir().join(format!("latilume-grants-{}", std::process::id()));
+    fs::create_dir_all(base.join("Documents")).unwrap();
+    let state = base.join("state");
+    let mut agent = Agent::open(&state).unwrap();
+    let peer = store::Peer {
+        key: [7; 32],
+        address: subnet(52).ip,
+    };
+    agent.keys.peers.push(peer.clone());
+    agent.set_volumes(access::libraries(&base)).unwrap();
+    agent.net = Some(subnet(51));
+    agent.role = Role::Host;
+    let volume = agent.access.volumes.keys().next().unwrap().clone();
+    let cfg = json!({"id":peer.id(),"network":access::scope(subnet(51)), "read":[volume],"remember":true});
+    let mut wrong = cfg.clone();
+    wrong["id"] = json!("unknown");
+    assert!(agent.approve(wrong).is_err());
+    agent.access.profile = Some("different-network".into());
+    assert!(agent.approve(cfg.clone()).is_err());
+    agent.access.profile = None;
+    agent.approve(cfg).unwrap();
+    let original = agent.access.roots[&peer.id()]["Documents"].clone();
+    let list = json!({"op":"list","path":""});
+    assert_eq!(original.run(&list, &[]).unwrap().0["write"], false);
+    agent.stop();
+    assert!(original.run(&list, &[]).is_err());
+    drop(agent);
+    let mut agent = Agent::open(&state).unwrap();
+    agent.set_volumes(access::libraries(&base)).unwrap();
+    agent.role = Role::Host;
+    agent.net = Some(subnet(53));
+    agent.restore_grants(false).unwrap();
+    assert!(agent.access.roots.is_empty());
+    agent.net = Some(subnet(51));
+    agent.restore_grants(false).unwrap();
+    let current = agent.access.roots[&peer.id()]["Documents"].clone();
+    assert!(current.run(&list, &[]).is_ok());
+    fs::rename(base.join("Documents"), base.join("old")).unwrap();
+    fs::create_dir(base.join("Documents")).unwrap();
+    assert!(current.run(&list, &[]).is_err());
+    agent.set_volumes(access::libraries(&base)).unwrap();
+    assert!(agent.access.roots[&peer.id()].is_empty());
+    agent.revoke_access(&peer.id()).unwrap();
+    drop(agent);
+    assert!(Agent::open(&state).unwrap().keys.grants.is_empty());
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn large_library_pages_and_excluded_descendants() {
+    let base = std::env::temp_dir().join(format!("latilume-library-pages-{}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    for i in 0..10000 {
+        fs::File::create(base.join(format!("item-{i:05}"))).unwrap();
+    }
+    let mut folder = folder::Folder::new(&base, true, true, 0).unwrap();
+    folder.restrict(true, &["protected".into()]);
+    let mut offset = 0;
+    let mut count = 0;
+    loop {
+        let page = folder
+            .run(
+                &json!({"op":"list","path":"","offset":offset,"limit":256}),
+                &[],
+            )
+            .unwrap()
+            .0;
+        let items = page["items"].as_array().unwrap();
+        assert!(items.len() <= 256);
+        for item in items {
+            assert_eq!(item["name"], format!("item-{count:05}"));
+            count += 1;
+        }
+        match page["next"].as_u64() {
+            Some(next) => offset = next,
+            None => break,
+        }
+    }
+    assert_eq!(count, 10000);
+    fs::remove_file(base.join("item-00000")).unwrap();
+    fs::create_dir(base.join("dir")).unwrap();
+    fs::write(base.join("dir/protected"), "private fixture").unwrap();
+    for op in ["hash", "rename", "trash"] {
+        let q = json!({"root":folder.id,"op":op,"path":"dir","to":"changed"});
+        assert!(folder.run(&q, &[]).is_err());
+    }
+    assert!(base.join("dir/protected").is_file());
+    fs::remove_dir_all(base).unwrap();
 }

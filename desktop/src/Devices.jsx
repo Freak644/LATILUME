@@ -2,6 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
 import Hosting from './Hosting';
+import FtpHost, { ShareFolder } from './FtpHost';
+import RemoteFtp from './RemoteFtp';
+import Permissions from './Permissions';
+import Workspace from './Workspace';
 
 const roles = [
   ['Controller', 'Find hosts and connect to them.'],
@@ -26,11 +30,17 @@ function Pairing({ pending, run }) {
   </article>;
 }
 
-export default function Devices({ onClose }) {
+export default function Devices({ page, navigate, onState }) {
   const [selected, select] = useState(null);
+  const [files, setFiles] = useState([]);
+  const [fileTab, setFileTab] = useState('');
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [ip, setIp] = useState('');
+  const [login,setLogin]=useState(false);
+  useEffect(()=>{
+    if(page==='Settings') invoke('launch_at_login',{enabled:null}).then(setLogin).catch(e=>setError(String(e)));
+  },[page]);
   const [address, setAddress] = useState('');
   const [busy, setBusy] = useState(false);
   const queue = useRef(Promise.resolve());
@@ -46,14 +56,14 @@ export default function Devices({ onClose }) {
         const result = await invoke('devices', { action, arg });
         setError('');
         setData(result);
-        if (close) onClose();
+        onState(result);
       } catch {
         setError('Device controls unavailable. Close Latilume to stop all connections.');
       } finally {
         if (--pending.current === 0) setBusy(false);
       }
     });
-  }, [onClose]);
+  }, [onState]);
 
   useEffect(() => {
     run('tick');
@@ -65,24 +75,32 @@ export default function Devices({ onClose }) {
   const active = data && data.role !== 'Off';
   const host = data?.trusted.find(peer => peer.id === selected);
   const canHost = active && data.role !== 'Host' && !data.pending;
-  return <main className="devices">
-    <header>
-      <img width="46" height="46" alt="" src="/luma.svg" /> Devices
-      <button onClick={() => run('stop', '', true)}>Back &amp; stop LAN</button>
-    </header>
+
+  const devices = page === 'Devices';
+  const storage = page === 'Files' || page === 'Transfers';
+  const hostPage = page === 'Web Hosting';
+  const permissions = page === 'Permissions';
+  const settings = page === 'Settings';
+  const ftpPage = page === 'FTP Server';
+  return <main className="devices" hidden={!(devices || storage || hostPage || permissions || settings || ftpPage)}>
+    <h1>{page}</h1>
     {error && <p role="alert">{error}</p>}
     {data && <>
-      <section className="identity">
-        <h2>{active ? data.role + ' · ' + data.local : 'Private by default'}</h2>
-        <p role="status">{busy ? 'Working…' : data.notice}</p>
-        {active && <button onClick={() => run('stop')}>Stop LAN</button>}
-      </section>
+      <p role="status">{busy ? 'Working…' : data.notice}</p>
+      {settings && <article><h2>Startup</h2><label><input type="checkbox" checked={login} onChange={e=>{
+        invoke('launch_at_login',{enabled:e.target.checked}).then(setLogin).catch(error=>setError(String(error)));
+      }}/>Launch Latilume after desktop sign-in</label><p>Only grants explicitly enabled for automatic access resume on their approved network.</p></article>}
+      {active && settings && <button onClick={() => run('stop')}>Stop LAN</button>}
+      {!active && ftpPage && <article><h2>This device · FTP off</h2><p>FTP sends credentials and files unencrypted. Select a trusted LAN and approve a folder on the host before starting.</p></article>}
+      {!active && storage && <article><h2>{page==='Files' ? 'Accessible volumes' : 'Transfer queue'}</h2><p>{page==='Files' ? 'Connect to a paired host to browse its approved folders.' : 'Connect to the original hosts to resume saved transfers.'}</p></article>}
+      {!active && !devices && !settings && <button className="secondary" onClick={() => navigate('Devices')}>Set up LAN access</button>}
       <fieldset disabled={busy}>
-        {!active && <article>
-          <h2>Choose a role on your local network</h2>
+        {!active && (devices || settings) && <article>
+          <h2>Private by default</h2>
           <p>Only enable access on a network you trust. Pairing never grants access to resources.</p>
           {local ? <>
-            <label>Local address
+            <p>Trusted LAN interface · {local}</p>
+            {settings && <details><summary>Advanced network settings</summary><label>Local address
               <select value={local} onChange={e => setIp(e.target.value)}>
                 {data.interfaces.map(item => <option key={item}>{item}</option>)}
               </select>
@@ -91,10 +109,15 @@ export default function Devices({ onClose }) {
               {roles.map(([role, description]) => <button key={role} onClick={() => run(role, local)}>
                 {role}<small>{description}</small>
               </button>)}
+            </div></details>}
+            <div className="roles">
+              <button onClick={() => run('Host', local)}>Set up as a host</button>
+              <button onClick={() => run('Controller', local)}>Use this device as a controller</button>
+              <button onClick={() => run('Hybrid',local)}>Use both</button>
             </div>
           </> : <p>No private IPv4 network available. Connect to Wi-Fi or Ethernet.</p>}
         </article>}
-        {active && (data.pending ?
+        {active && devices && (data.pending ?
           <Pairing key={data.pending.code} pending={data.pending} run={run} /> :
           <>
             {data.role !== 'Controller' && <article>
@@ -120,19 +143,32 @@ export default function Devices({ onClose }) {
               </div>
             </article>}
           </>)}
-        {canHost && host && <Hosting key={host.id + host.address} peer={host} close={() => select(null)} />}
-        <article>
+        {permissions && data.shared && <article><h2>Native folder shared</h2>
+          <button onClick={() => run('unshare')}>Stop sharing</button></article>}
+        {hostPage && canHost && host && <Hosting key={host.id + host.address} peer={host} close={() => select(null)} />}
+        <article hidden={!(devices || permissions || storage || hostPage)}>
           <h2>Trusted devices</h2>
           {!data.trusted.length && <p>No paired devices yet.</p>}
           {data.trusted.map(peer => <div className="peer row" key={peer.id}>
             <div><b>Device {peer.id.slice(0, 12)}</b><p>Last address · {peer.address}</p></div>
-            {active && data.role !== 'Host' && !data.pending &&
+            {devices && active && data.role !== 'Host' && !data.pending &&
               <button className="secondary" onClick={() => setAddress(peer.address)}>Use address</button>}
-            {canHost && <button onClick={() => select(peer.id)}>Website</button>}
-            <button onClick={() => run('revoke', peer.id)}>Revoke</button>
+            {storage && canHost && <button onClick={() => {setFiles(old => old.includes(peer.id) ? old : [...old,peer.id]);setFileTab(peer.id);}}>Open files</button>}
+            {permissions && active && data.role !== 'Controller' && !data.pending && <Permissions key={JSON.stringify(peer.policy)} peer={peer} data={data} run={run} />}
+            {permissions && active && data.role !== 'Controller' && !data.pending && !data.shared && <ShareFolder peer={peer} run={run} />}
+            {hostPage && canHost && <button onClick={() => select(peer.id)}>Website</button>}
+            {devices && <button onClick={() => run('revoke', peer.id)}>Revoke</button>}
           </div>)}
         </article>
       </fieldset>
+      <div hidden={!storage}>{canHost && files.length>0 && <nav className="host-tabs" aria-label="Open hosts">{['',...files].map(id=>
+        <button key={id} aria-current={fileTab===id?'page':undefined} onClick={()=>setFileTab(id)}>{id ? id.slice(0,12) : 'All hosts'}</button>)}</nav>}{canHost && files.map(id => {
+        const peer = data.trusted.find(p => p.id === id);
+        return peer && <div key={id} hidden={!!fileTab && fileTab!==id}><Workspace transfers={page==='Transfers'} peer={peer} hosts={data.trusted}
+          close={() => {setFiles(old => old.filter(item => item !== id)); if(fileTab===id) setFileTab('');}} /></div>;
+      })}</div>
+      {ftpPage && canHost && data.trusted.map(peer => <RemoteFtp key={peer.id} peer={peer}/>)}
+      {ftpPage && active && data.role !== 'Controller' && !data.pending && <FtpHost key={data.local} data={data} run={run} />}
     </>}
   </main>;
 }

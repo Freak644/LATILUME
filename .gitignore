@@ -30,4 +30,10 @@ keystore.properties
 .DS_Store
 Thumbs.db
 __pycache__/
+*.serena
 .venv/
+.serena/project.local.yml
+# Owner-provided design inputs
+Latilume-v1-Codex.md
+Latilume-v1-UI/
+Latilume-v1-UI-kit/

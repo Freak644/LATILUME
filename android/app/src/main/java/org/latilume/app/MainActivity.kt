@@ -139,7 +139,7 @@ class MainActivity : Activity() {
         }
         visibleName = showName.isChecked
         refresh = {
-            if (HostingService.enabled) {
+            if (HostingService.enabled || FtpService.enabled || FileAccessService.enabled) {
                 privacyTitle.text = "LAN hosting enabled"
                 privacyText.text = "Open Devices or the notification to stop hosting."
             } else {
@@ -168,7 +168,11 @@ class MainActivity : Activity() {
             setText(R.string.inventory)
             setOnClickListener { startActivity(Intent(this@MainActivity, InventoryActivity::class.java)) }
         }, LinearLayout.LayoutParams(0, -1, 1f))
-        setContentView(scroll)
+        page.addView(Button(this).apply {
+            text = "Set up this device"
+            setOnClickListener { startActivity(Intent(this@MainActivity, SetupActivity::class.java)) }
+        })
+        setWorkspacePage(scroll)
     }
 
     private var visibleName = false
@@ -181,5 +185,17 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         refresh()
+        if (!FileAccessService.enabled && android.os.Environment.isExternalStorageManager()) {
+            Pairing.worker.execute {
+                val available=runCatching {
+                    refreshNetworkProfile()
+                    org.json.JSONObject(Pairing.execute(noBackupFilesDir.path,"auto_available","")).optBoolean("available")
+                }.getOrDefault(false)
+                if(available) runOnUiThread {
+                    if(hasWindowFocus() && !FileAccessService.enabled)
+                        runCatching { startForegroundService(Intent(this,FileAccessService::class.java).setAction("automatic")) }
+                }
+            }
+        }
     }
 }

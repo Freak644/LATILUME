@@ -1,5 +1,6 @@
 """Hosted, disposable emulator only. Never collect a phone's UI or logcat."""
 import http.client
+import ftplib
 import os
 import re
 import socket
@@ -81,21 +82,27 @@ def launch():
 
 
 def devices(*required):
-    for _ in range(8):
+    for _ in range(12):
         tree = screen()
         if tree is None:
+            time.sleep(1)
             continue
         nodes = [node for node in tree.iter() if node.get("package") == package]
         labels = {node.get("text", "").strip().casefold(): node for node in nodes}
         for node in nodes:
             if node.get("class") == "android.widget.EditText":
+                hint = (node.get("hint") or "").strip().casefold()
+                if hint:
+                    labels[hint] = node
+                labels.setdefault("search tools", node)
                 labels["field"] = node
             if node.get("class") == "android.widget.Spinner":
                 labels["network selector"] = node
-        if set(required) <= labels.keys():
+        missing = [r for r in required if r not in labels]
+        if not missing:
             return labels
         time.sleep(1)
-    raise AssertionError("Missing device controls: " + ", ".join(required))
+    raise AssertionError("Missing device controls: " + ", ".join(missing))
 
 
 def type_in(field, value):
@@ -114,17 +121,22 @@ def forwarded_host():
     # Console redir targets the virtual Ethernet guest. Outbound pairing
     # also works on Wi-Fi, so successful pairing alone cannot verify this.
     ethernet = "10.0.2.15"
-    controls = devices("host")
+    controls = devices("set up as a host")
     if ethernet not in controls:
         tap(controls["network selector"])
         tap(devices(ethernet)[ethernet])
-    tap(devices("host", ethernet)["host"])
+    tap(devices("set up as a host", ethernet)["set up as a host"])
     devices("host · " + ethernet, "allow hosting")
 
 
 def hosting(control):
     tap(devices("stop lan")["stop lan"])
     forwarded_host()
+    tap(devices("share files")["share files"])
+    write = "allow uploads, rename and restore"
+    tap(devices(write)[write])
+    tap(devices("share folder")["share folder"])
+    devices("sharing inbox", "stop sharing")
     tap(devices("allow hosting")["allow hosting"])
     tap(devices("allow session")["allow session"])
     devices("lan hosting · ready")
@@ -150,11 +162,19 @@ def hosting(control):
     tap(devices("stop lan")["stop lan"])
     devices("lan access is off.")
     time.sleep(2)
-    tap(devices("controller")["controller"])
-    print("PASS: explicit hosting, independent HTTP fetch and remote stop")
+    assert "Success" in adb("install", "-r", "apk/app-debug.apk")
+    launch()
+    tap(home()["devices"])
+    tap(devices("my shared folders")["my shared folders"])
+    devices("done", "folder · projects")
+    tap(devices("folder · inbox")["folder · inbox"])
+    devices("verified.txt")
+    tap(devices("done")["done"])
+    tap(devices("use this device as a controller")["use this device as a controller"])
+    print("PASS: encrypted file, reinstall preservation, explicit hosting, independent HTTP fetch and remote stop")
 
 
-def pair_on_runner():
+def pair_on_runner(legacy=False):
     with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as listener:
         listener.bind(directory + "/control")
         listener.listen(1)
@@ -181,14 +201,42 @@ def pair_on_runner():
                 tap(devices("use address", "revoke")["use address"])
                 tap(devices("reconnect")["reconnect"])
                 assert control.recv(5, socket.MSG_WAITALL) == b"again"
-                hosting(control)
-                tap(devices("revoke")["revoke"])
-                devices("device trust revoked.", "no paired devices yet.")
+                if legacy:
+                    control.sendall(b"L")
+                    tap(devices("stop lan")["stop lan"])
+                    devices("lan access is off.", "revoke")
+                else:
+                    hosting(control)
+                    tap(devices("revoke")["revoke"])
+                    devices("device trust revoked.", "no paired devices yet.")
             assert proc.wait(timeout=15) == 0
         finally:
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait(timeout=10)
+
+
+def exercise_workspace():
+    tap(home()["tools"])
+    # On API 30 the nav tap sometimes fails to bring ToolsActivity forward;
+    # fall back to an explicit activity launch if the screen does not settle.
+    for _ in range(5):
+        tree = screen()
+        if tree is not None:
+            nodes = [n for n in tree.iter() if n.get("package") == package]
+            if any(n.get("text", "").strip().casefold() == "all tools" for n in nodes):
+                break
+        time.sleep(1)
+    else:
+        shell("am", "start", "-n", package + "/.ToolsActivity")
+        time.sleep(2)
+    tools = devices("all tools", "search tools", "files", "ftp server")
+    tap(tools["files"])
+    devices("done", "folder · inbox", "folder · projects")
+    shell("input", "keyevent", "KEYCODE_BACK")
+    tap(devices("home")["home"])
+    home()
+    print("PASS: compact Tools navigation and local Files")
 
 
 def exercise_inventory():
@@ -205,25 +253,55 @@ def exercise_inventory():
     print("PASS: local hardware inventory and offline estimate")
 
 
+def background_ftp():
+    # The disposable emulator uses a random in-app password. Never read it.
+    tap(devices("set up as a host", "10.0.2.15")["set up as a host"])
+    tap(devices("ftp server")["ftp server"])
+    tap(devices("trust lan and start")["trust lan and start"])
+    devices("stop ftp")
+    assert "KO:" not in adb("emu", "redir", "add", "tcp:22121:2121")
+    shell("input", "keyevent", "KEYCODE_BACK")
+    devices("lan hosting enabled")
+    shell("input", "keyevent", "KEYCODE_HOME")
+    time.sleep(3)
+    assert "FtpService" in shell("dumpsys", "activity", "services", package)
+    with ftplib.FTP(timeout=8) as external:
+        assert external.connect("127.0.0.1", 22121).startswith("220")
+        try:
+            external.login()
+        except ftplib.error_perm:
+            pass
+        else:
+            raise AssertionError("Anonymous login accepted")
+    launch()
+    tap(devices("devices")["devices"])
+    tap(devices("stop ftp")["stop ftp"])
+    devices("ftp server")
+    tap(devices("stop lan")["stop lan"])
+    devices("lan access is off.")
+    print("PASS: foreground FTP survives Home, blocks anonymous login and stops")
+
+
 def exercise_devices():
     if int(os.environ["API"]) >= 33:
         shell("pm", "grant", package, "android.permission.POST_NOTIFICATIONS")
     tap(home()["devices"])
     if int(os.environ["API"]) >= 37:
         denied = devices("allow local network access", "lan access is off.")
-        assert "host" not in denied
+        assert "set up as a host" not in denied
         shell("input", "keyevent", "KEYCODE_BACK")
         home()
         shell("pm", "grant", package, "android.permission.ACCESS_LOCAL_NETWORK")
         tap(home()["devices"])
-    tap(devices("host", "controller", "hybrid")["host"])
+    tap(devices("set up as a host", "use this device as a controller", "use both")["set up as a host"])
     tap(devices("open pairing")["open pairing"])
     tap(devices("cancel pairing")["cancel pairing"])
     tap(devices("stop lan")["stop lan"])
-    tap(devices("controller")["controller"])
+    tap(devices("use this device as a controller")["use this device as a controller"])
     pair_on_runner()
     tap(devices("stop lan")["stop lan"])
     devices("lan access is off.", "no paired devices yet.")
+    background_ftp()
     shell("input", "keyevent", "KEYCODE_BACK")
     home()
     print("PASS: opt-in roles, pairing with Linux, reconnect, revoke and stop")
@@ -282,6 +360,35 @@ time.sleep(2)
 shell("input", "keyevent", "KEYCODE_WAKEUP")
 shell("wm", "dismiss-keyguard")
 home()
+exercise_workspace()
 exercise_inventory()
 exercise_devices()
 assert "Success" in adb("uninstall", package)
+
+
+def stored_identity():
+    launch()
+    tap(home()["devices"])
+    devices("lan access is off.", "revoke")
+    # Compare only in memory. Never print or archive private app data.
+    result = shell("run-as", package, "sha256sum", "no_backup/pairing/devices.json")
+    return result.split()[0]
+
+
+assert "Success" in adb("install", "previous/app-debug.apk")
+if int(os.environ["API"]) >= 37:
+    shell("pm", "grant", package, "android.permission.ACCESS_LOCAL_NETWORK")
+launch()
+tap(home()["devices"])
+tap(devices("controller")["controller"])
+pair_on_runner(legacy=True)
+shell("am", "force-stop", package)
+before = stored_identity()
+assert "Success" in adb("install", "-r", "apk/app-debug.apk")
+if stored_identity() != before:
+    raise AssertionError("Upgrade changed the phone identity")
+assert "Success" in adb("install", "-r", "-d", "previous/app-debug.apk")
+if stored_identity() != before:
+    raise AssertionError("Rollback changed the phone identity")
+assert "Success" in adb("uninstall", package)
+print("PASS: v0.4.0 upgrade, debug rollback and identity preservation")

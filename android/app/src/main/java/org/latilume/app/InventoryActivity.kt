@@ -88,7 +88,7 @@ class InventoryActivity : Activity() {
                 scroll.post { scroll.scrollTo(0, 0) }
             }
         }, -1, -2)
-        setContentView(scroll)
+        setWorkspacePage(scroll)
     }
 
     override fun onResume() {

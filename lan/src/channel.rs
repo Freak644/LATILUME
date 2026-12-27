@@ -166,13 +166,15 @@ impl Channel {
         write(&mut self.stream, &buf[..n])
     }
 
+    pub fn socket(&self) -> Result<TcpStream> {
+        self.stream.try_clone().map_err(|_| FAILED)
+    }
     pub fn data(&mut self) -> Result<Vec<u8>> {
+        self.data_timeout(Duration::from_secs(3))
+    }
+    pub fn data_timeout(&mut self, timeout: Duration) -> Result<Vec<u8>> {
         let mut buf = vec![0; 60016];
-        let n = frame(
-            &mut self.stream,
-            &mut buf,
-            Instant::now() + Duration::from_secs(3),
-        )?;
+        let n = frame(&mut self.stream, &mut buf, Instant::now() + timeout)?;
         let mut out = vec![0; n];
         let size = self
             .transport

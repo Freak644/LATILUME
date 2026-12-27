@@ -5,6 +5,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class HomeTest {
+    @Test fun ftpRejectsLowMemoryAndOutOfRangeLimits() {
+        assertFalse(ftpMemoryAvailable(true, 50_000_000, 1))
+        assertFalse(ftpMemoryAvailable(false, 10_000_000, 8))
+        assertFalse(ftpMemoryAvailable(false, 100_000_000, 17))
+        assertEquals(true, ftpMemoryAvailable(false, 30_000_000, 8))
+    }
+
     @Test fun networkEstimateRequiresPositiveSignal() {
         assertEquals("Unknown", linkEstimate(null))
         assertEquals("Unknown", linkEstimate(0))

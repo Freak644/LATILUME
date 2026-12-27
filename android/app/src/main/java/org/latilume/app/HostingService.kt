@@ -71,6 +71,7 @@ class HostingService : Service() {
         val path = noBackupFilesDir.path
         Pairing.worker.execute {
             val site = runCatching {
+                refreshNetworkProfile()
                 JSONObject(Pairing.execute(path, action, arg)).optJSONObject("hosting")
             }.getOrNull()
             handler.post {
@@ -95,7 +96,10 @@ class HostingService : Service() {
         active = false
         handler.removeCallbacksAndMessages(null)
         val path = noBackupFilesDir.path
-        Pairing.worker.execute { Pairing.execute(path, "stop", "") }
+        Pairing.worker.execute {
+            Pairing.execute(path, "end_hosting", "")
+            if (!DevicesActivity.visible) Pairing.execute(path, "leave", "")
+        }
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
