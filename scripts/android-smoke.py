@@ -94,6 +94,7 @@ def devices(*required):
                 hint = (node.get("hint") or "").strip().casefold()
                 if hint:
                     labels[hint] = node
+                labels.setdefault("search tools", node)
                 labels["field"] = node
             if node.get("class") == "android.widget.Spinner":
                 labels["network selector"] = node
