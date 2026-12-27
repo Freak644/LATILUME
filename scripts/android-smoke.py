@@ -218,7 +218,14 @@ def pair_on_runner(legacy=False):
 
 def exercise_workspace():
     tap(home()["tools"])
-    time.sleep(2)
+    # Wait for the Tools screen to materialize – look for the "All tools" label.
+    for _ in range(10):
+        tree = screen()
+        if tree is not None:
+            nodes = [n for n in tree.iter() if n.get("package") == package]
+            if any(n.get("text", "").strip().casefold() == "all tools" for n in nodes):
+                break
+        time.sleep(1)
     tools = devices("all tools", "search tools", "files", "ftp server")
     tap(tools["files"])
     devices("done", "folder · inbox", "folder · projects")
