@@ -1,8 +1,26 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+
+function password() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)),byte=>byte.toString(16).padStart(2,'0')).join('');
+}
 
 export default function FtpHost({ data, run }) {
   const [trusted, trust] = useState(false);
   const ftp = data.ftp;
+  const [secret,setSecret]=useState(password);
+  const [reveal,setReveal]=useState(false);
+  const policy=data.trusted.find(p=>p.id===data.ftpRequest)?.policy;
+  const limited=!!policy?.ftp?.length || !!policy?.future_ftp;
+  const volumes=data.volumes.filter(v=>!limited || policy.ftp.includes(v.id) || (policy.future_ftp && v.removable));
+  const preference='ftp-volume-'+(data.ftpRequest || 'local');
+  const [volume,setVolume]=useState('');
+  useEffect(()=>{
+    const saved=localStorage.getItem(preference);
+    setVolume(volumes.some(v=>v.id===saved) ? saved : limited ? volumes[0]?.id || '' : '');
+    trust(false);
+  },[preference]);
+  const running=!!ftp;
+  useEffect(()=>{if(!running){setSecret(password());setReveal(false);trust(false);}},[running]);
   return <article className="ftp">
     <h2>FTP server · {ftp ? 'Running' : 'Off'}</h2>
     <p role="alert">FTP sends passwords and files unencrypted. Use a unique password on a trusted LAN. For private transfers use Files.</p>
@@ -21,23 +39,27 @@ export default function FtpHost({ data, run }) {
     <form hidden={!!ftp} autoComplete="off" onSubmit={e => {
       e.preventDefault();
       const fields = new FormData(e.currentTarget);
+      if(volume) localStorage.setItem(preference,volume);else localStorage.removeItem(preference);
       run('ftp_start', JSON.stringify({
         user: fields.get('user'), password: fields.get('password'),
         limit: Number(fields.get('limit')), port: Number(fields.get('port')),
-        ip: data.local, trusted, write: fields.has('write')
+        volume:volume || undefined, ip: data.local, requester: data.ftpRequest, trusted, write: fields.has('write')
       }));
     }}>
-      <button type="button" className="secondary" onClick={() => run('ftp_folder', '{}')}>
+      <label>FTP export <select value={volume} onChange={e=>setVolume(e.target.value)}>
+        {!limited && <option value="">Selected folder</option>}{volumes.map(v=><option key={v.id} value={v.id}>{v.label}</option>)}</select></label>
+      <button hidden={!!volume || limited} type="button" className="secondary" onClick={() => run('ftp_folder', '{}')}>
         {data.ftpFolder ? 'Change approved folder' : 'Select FTP folder'}
       </button>
       <label>Port <input name="port" type="number" min="1024" max="65535" required defaultValue="2121" /></label>
       <label>Concurrent clients <input name="limit" type="number" min="1" max="16" defaultValue="4" required /></label>
-      <label>Username <input name="user" required maxLength="64" /></label>
-      <label>Unique password <input type="password" autoComplete="new-password" name="password" minLength="12" maxLength="128" required placeholder="12+ characters" /></label>
-      <label><input type="checkbox" name="write" /> Allow changes, replacement and deletion</label>
+      <label>Username <input name="user" defaultValue="latilume" required maxLength="64" /></label>
+      <label>Unique password <input type={reveal ? "text" : "password"} value={secret} onChange={e=>setSecret(e.target.value)} autoComplete="new-password" name="password" minLength="12" maxLength="128" required placeholder="12+ characters" /></label>
+      <button type="button" className="secondary" onClick={()=>setReveal(!reveal)}>{reveal ? "Hide password" : "Show password"}</button>
+      <label><input type="checkbox" disabled={limited && !policy.ftpWrite} name="write" /> Allow changes, replacement and deletion</label>
       <label><input type="checkbox" checked={trusted} required onChange={e => trust(e.target.checked)} />
         I trust the LAN on {data.local} and accept unencrypted FTP</label>
-      <button disabled={!data.ftpFolder || !trusted}>Start FTP</button>
+      <button disabled={(!volume && (limited || !data.ftpFolder)) || !trusted}>Start FTP</button>
     </form>
   </article>;
 }

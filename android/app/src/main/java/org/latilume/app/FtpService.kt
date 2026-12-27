@@ -26,6 +26,7 @@ class FtpService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val manager by lazy { getSystemService(NotificationManager::class.java)!! }
+    private var selectedVolume: String? = null
     private var last = ""
 
     private fun notification(message: String): Notification {
@@ -61,6 +62,7 @@ class FtpService : Service() {
                 }
                 startForeground(42, notification("Preparing local file access"))
                 enabled = true
+                selectedVolume = JSONObject(options).optString("volume").takeIf { it.isNotEmpty() }
                 poll("ftp_start", options)
             } catch (_: RuntimeException) {
                 stopSelf()
@@ -78,6 +80,12 @@ class FtpService : Service() {
         val directory = noBackupFilesDir.path
         Pairing.worker.execute {
             val ftp = runCatching {
+                refreshNetworkProfile()
+                if (selectedVolume != null) {
+                    refreshVolumes()
+                    val choices = JSONObject(Pairing.execute(directory, "access_choices", "")).getJSONArray("volumes")
+                    check((0 until choices.length()).any { choices.getJSONObject(it).getString("id") == selectedVolume })
+                }
                 JSONObject(Pairing.execute(directory, action, arg)).optJSONObject("ftp")
             }.getOrNull()
             handler.post {

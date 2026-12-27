@@ -307,6 +307,23 @@ fn granted_site_lifecycle() {
         request(&mut phone, "start", port).unwrap()["health"],
         "Running"
     );
+    phone.apply("end_hosting", "").unwrap();
+    assert!(std::net::TcpStream::connect((ip, port)).is_err());
+    phone
+        .approve(json!({"id":peer,"network":access::scope(subnet(6)),"site":true,"remember":true}))
+        .unwrap();
+    assert_eq!(
+        request(&mut phone, "start", port).unwrap()["health"],
+        "Running"
+    );
+    phone.apply("pause_access", "").unwrap();
+    assert!(std::net::TcpStream::connect((ip, port)).is_err());
+    assert!(request(&mut phone, "status", port).is_err());
+    phone.apply("resume_access", "").unwrap();
+    assert_eq!(
+        request(&mut phone, "start", port).unwrap()["health"],
+        "Running"
+    );
     phone.apply("revoke", &peer).unwrap();
     assert!(std::net::TcpStream::connect((ip, port)).is_err());
     assert!(phone.hosting.owner.is_none());
@@ -489,6 +506,63 @@ fn encrypted_upload_resume_download_and_revocation() {
     assert_eq!(fs::read(local.join("copy")).unwrap(), data);
     phone.apply("unshare", "").unwrap();
     assert!(call(&mut phone, &mut client, true, list).is_err());
+    fs::create_dir_all(root.join("Documents")).unwrap();
+    fs::create_dir_all(root.join("Pictures")).unwrap();
+    phone.set_volumes(access::libraries(&root)).unwrap();
+    let doc = phone
+        .access
+        .volumes
+        .iter()
+        .find(|(_, v)| v.label == "Documents")
+        .unwrap()
+        .0
+        .clone();
+    phone
+        .approve(json!({"id":cfg["id"],"network":access::scope(subnet(8)),"read":[doc]}))
+        .unwrap();
+    let catalog = call(
+        &mut phone,
+        &mut client,
+        true,
+        json!({"op":"list","path":""}),
+    )
+    .unwrap();
+    assert_eq!(catalog["items"].as_array().unwrap().len(), 1);
+    assert_eq!(catalog["items"][0]["name"], "Documents");
+    let contents = call(
+        &mut phone,
+        &mut client,
+        true,
+        json!({"op":"list","path":"Documents"}),
+    )
+    .unwrap();
+    assert_eq!(contents["write"], false);
+    assert!(call(
+        &mut phone,
+        &mut client,
+        true,
+        json!({"op":"list","path":"Pictures"})
+    )
+    .unwrap()
+    .get("error")
+    .is_some());
+    assert!(call(
+        &mut phone,
+        &mut client,
+        true,
+        json!({"op":"mkdir","path":"Documents/blocked","root":contents["root"]})
+    )
+    .unwrap()
+    .get("error")
+    .is_some());
+    phone.revoke_access(cfg["id"].as_str().unwrap()).unwrap();
+    assert!(call(
+        &mut phone,
+        &mut client,
+        true,
+        json!({"op":"list","path":"Documents"})
+    )
+    .is_err());
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -605,6 +679,13 @@ fn eight_encrypted_hosts_isolate_slow_peers_and_relay_moves() {
         configs.push(cfg);
         ids.push(controller.keys.peers.last().unwrap().id());
         hosts.push(host);
+    }
+    if std::env::var_os("LATILUME_MEASURE_FIXTURE").is_some() {
+        if let Ok(status) = fs::read_to_string("/proc/self/status") {
+            if let Some(reading) = status.lines().find(|line| line.starts_with("VmRSS:")) {
+                println!("Eight paired hosts idle {reading}");
+            }
+        }
     }
     let request = |idx: usize, partner: Option<usize>, request: Value| {
         json!({"peer":ids[idx],"partner":partner.map(|n|&ids[n]),"remote":true,"request":request})
@@ -730,7 +811,118 @@ fn eight_encrypted_hosts_isolate_slow_peers_and_relay_moves() {
     assert!(hosts[0].ftp_request.is_some() && hosts[0].ftp.is_none());
     hosts[0].apply("ftp_deny", "").unwrap();
     assert!(hosts[0].ftp_request.is_none() && hosts[0].ftp.is_none());
+    let net = subnet(10);
+    let port = TcpListener::bind((net.ip, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    hosts[0].ftp=Some(ftp::Server::start(net,folder::Folder::new(&base.join("10/Shared/Inbox"),false,false,0).unwrap(),
+        &json!({"ip":net.ip,"port":port,"trusted":true,"limit":1,"user":"fixture","password":folder::hex(&channel::identity().unwrap()),"write":false})).unwrap());
+    let ask = thread::spawn(move || {
+        let mut channel = Channel::open(subnet(9).connect(net.ip).unwrap(), &secret, true).unwrap();
+        channel.send(ASK_FTP).unwrap();
+        assert_eq!(channel.receive().unwrap(), FTP_RUNNING);
+    });
+    while !ask.is_finished() {
+        let _ = hosts[0].apply("tick", "");
+        thread::sleep(Duration::from_millis(2));
+    }
+    ask.join().unwrap();
+    assert!(hosts[0].ftp_request.is_none());
     controller.stop();
     drop(hosts);
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn remembered_library_grants_follow_controller_network_and_volume() {
+    let base = std::env::temp_dir().join(format!("latilume-grants-{}", std::process::id()));
+    fs::create_dir_all(base.join("Documents")).unwrap();
+    let state = base.join("state");
+    let mut agent = Agent::open(&state).unwrap();
+    let peer = store::Peer {
+        key: [7; 32],
+        address: subnet(52).ip,
+    };
+    agent.keys.peers.push(peer.clone());
+    agent.set_volumes(access::libraries(&base)).unwrap();
+    agent.net = Some(subnet(51));
+    agent.role = Role::Host;
+    let volume = agent.access.volumes.keys().next().unwrap().clone();
+    let cfg = json!({"id":peer.id(),"network":access::scope(subnet(51)), "read":[volume],"remember":true});
+    let mut wrong = cfg.clone();
+    wrong["id"] = json!("unknown");
+    assert!(agent.approve(wrong).is_err());
+    agent.access.profile = Some("different-network".into());
+    assert!(agent.approve(cfg.clone()).is_err());
+    agent.access.profile = None;
+    agent.approve(cfg).unwrap();
+    let original = agent.access.roots[&peer.id()]["Documents"].clone();
+    let list = json!({"op":"list","path":""});
+    assert_eq!(original.run(&list, &[]).unwrap().0["write"], false);
+    agent.stop();
+    assert!(original.run(&list, &[]).is_err());
+    drop(agent);
+    let mut agent = Agent::open(&state).unwrap();
+    agent.set_volumes(access::libraries(&base)).unwrap();
+    agent.role = Role::Host;
+    agent.net = Some(subnet(53));
+    agent.restore_grants(false).unwrap();
+    assert!(agent.access.roots.is_empty());
+    agent.net = Some(subnet(51));
+    agent.restore_grants(false).unwrap();
+    let current = agent.access.roots[&peer.id()]["Documents"].clone();
+    assert!(current.run(&list, &[]).is_ok());
+    fs::rename(base.join("Documents"), base.join("old")).unwrap();
+    fs::create_dir(base.join("Documents")).unwrap();
+    assert!(current.run(&list, &[]).is_err());
+    agent.set_volumes(access::libraries(&base)).unwrap();
+    assert!(agent.access.roots[&peer.id()].is_empty());
+    agent.revoke_access(&peer.id()).unwrap();
+    drop(agent);
+    assert!(Agent::open(&state).unwrap().keys.grants.is_empty());
+    fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
+fn large_library_pages_and_excluded_descendants() {
+    let base = std::env::temp_dir().join(format!("latilume-library-pages-{}", std::process::id()));
+    fs::create_dir_all(&base).unwrap();
+    for i in 0..10000 {
+        fs::File::create(base.join(format!("item-{i:05}"))).unwrap();
+    }
+    let mut folder = folder::Folder::new(&base, true, true, 0).unwrap();
+    folder.restrict(true, &["protected".into()]);
+    let mut offset = 0;
+    let mut count = 0;
+    loop {
+        let page = folder
+            .run(
+                &json!({"op":"list","path":"","offset":offset,"limit":256}),
+                &[],
+            )
+            .unwrap()
+            .0;
+        let items = page["items"].as_array().unwrap();
+        assert!(items.len() <= 256);
+        for item in items {
+            assert_eq!(item["name"], format!("item-{count:05}"));
+            count += 1;
+        }
+        match page["next"].as_u64() {
+            Some(next) => offset = next,
+            None => break,
+        }
+    }
+    assert_eq!(count, 10000);
+    fs::remove_file(base.join("item-00000")).unwrap();
+    fs::create_dir(base.join("dir")).unwrap();
+    fs::write(base.join("dir/protected"), "private fixture").unwrap();
+    for op in ["hash", "rename", "trash"] {
+        let q = json!({"root":folder.id,"op":op,"path":"dir","to":"changed"});
+        assert!(folder.run(&q, &[]).is_err());
+    }
+    assert!(base.join("dir/protected").is_file());
     fs::remove_dir_all(base).unwrap();
 }

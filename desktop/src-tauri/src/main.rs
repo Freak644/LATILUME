@@ -1,4 +1,5 @@
 mod inventory;
+mod login;
 mod status;
 use tauri::Manager;
 
@@ -40,6 +41,40 @@ async fn devices(
             if path.starts_with(&private) || private.starts_with(&path) {
                 return Err("Choose a folder outside Latilume private storage.");
             }
+            let home = std::env::var_os("HOME")
+                .and_then(|home| std::fs::canonicalize(home).ok())
+                .ok_or("Home directory unavailable.")?;
+            let libraries = [
+                "Documents",
+                "Pictures",
+                "Videos",
+                "Music",
+                "Desktop",
+                "Downloads",
+            ];
+            let library = libraries
+                .iter()
+                .any(|name| path.starts_with(home.join(name)));
+            let drive = ["/media", "/run/media", "/mnt"].iter().any(|base| {
+                path.strip_prefix(base)
+                    .is_ok_and(|relative| relative.components().count() >= 1)
+            }) && !home.starts_with(&path);
+            if !(library || drive)
+                || path.components().any(|part| {
+                    let name = part.as_os_str().to_string_lossy().to_lowercase();
+                    name.starts_with('.')
+                        || matches!(
+                            name.as_str(),
+                            "credentials"
+                                | "secrets"
+                                | "passwords"
+                                | "appdata"
+                                | "system volume information"
+                        )
+                })
+            {
+                return Err("Choose a user library or a folder on a data drive.");
+            }
             let selected = path.to_str().ok_or("Invalid selection.")?;
             let mut options: serde_json::Value =
                 serde_json::from_str(&arg).map_err(|_| "Invalid selection.")?;
@@ -68,6 +103,7 @@ fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             status::snapshot,
+            login::launch_at_login,
             devices,
             inventory::inspect
         ])

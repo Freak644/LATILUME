@@ -1,5 +1,6 @@
 //! Foreground-only LAN pairing. The UI serializes commands on a worker and
 //! polls tick while visible. Dropping the agent closes all network sockets.
+mod access;
 #[cfg(target_os = "android")]
 mod android;
 mod channel;
@@ -26,6 +27,7 @@ const PORT: u16 = 42561;
 const TTL: Duration = Duration::from_secs(120);
 const FAILED: &str = "Connection failed. Check the address and the other device.";
 const OFF: &str = "Enable the appropriate LAN role first.";
+const FTP_RUNNING: u8 = 10;
 const ASK_FTP: u8 = 8;
 const PAIR: u8 = 1;
 const RECONNECT: u8 = 2;
@@ -65,6 +67,7 @@ struct Pending {
 }
 
 pub struct Agent {
+    access: access::Access,
     ftp: Option<ftp::Server>,
     ftp_root: Option<folder::Folder>,
     ftp_request: Option<(String, Instant)>,
@@ -89,6 +92,7 @@ impl Agent {
     pub fn open(path: &Path) -> Result<Self> {
         let (store, keys) = Store::load(path)?;
         Ok(Self {
+            access: Default::default(),
             ftp: None,
             ftp_root: None,
             ftp_request: None,
@@ -111,6 +115,7 @@ impl Agent {
     }
 
     fn stop(&mut self) {
+        self.access.reset();
         self.ftp = None;
         self.ftp_root = None;
         self.ftp_request = None;
@@ -133,8 +138,51 @@ impl Agent {
         self.notice = "LAN access is off.";
     }
 
+    fn automatic_network(&mut self) -> Option<Net> {
+        if self.net.is_some() || !self.keys.grants.values().any(|policy| policy.auto) {
+            return None;
+        }
+        for net in interfaces() {
+            #[cfg(target_os = "linux")]
+            {
+                self.access.profile = network::connection_profile(net);
+            }
+            if self.access.profile.is_none() {
+                continue;
+            }
+            let scope = self.network_scope(net);
+            if self.keys.grants.iter().any(|(id, p)| {
+                p.auto && p.network == scope && self.keys.peers.iter().any(|peer| peer.id() == *id)
+            }) {
+                return Some(net);
+            }
+        }
+        None
+    }
+    fn disable_automatic(&mut self) -> Result<()> {
+        if !self.keys.grants.values().any(|p| p.auto) {
+            return Ok(());
+        }
+        for p in self.keys.grants.values_mut() {
+            p.auto = false;
+        }
+        for p in self.access.active.values_mut() {
+            p.auto = false;
+        }
+        self.store.save(&self.keys)
+    }
+
     fn start(&mut self, role: Role, net: Net) -> Result<()> {
+        self.start_lan(role, net, false)
+    }
+
+    fn start_lan(&mut self, role: Role, net: Net, automatic: bool) -> Result<()> {
         self.stop();
+        self.access.session = folder::hex(&channel::identity()?);
+        #[cfg(target_os = "linux")]
+        {
+            self.access.profile = network::connection_profile(net);
+        }
         self.notice = "LAN enabled. No resources are shared.";
         if role.listens() {
             let tcp = TcpListener::bind((net.ip, PORT))
@@ -155,6 +203,16 @@ impl Agent {
         }
         self.net = Some(net);
         self.role = role;
+        if role.listens() && (automatic || !cfg!(target_os = "android")) {
+            if let Err(error) = self.restore_grants(automatic) {
+                self.stop();
+                return Err(error);
+            }
+            if automatic && self.access.active.is_empty() {
+                self.stop();
+                return Err(OFF);
+            }
+        }
         Ok(())
     }
 
@@ -233,12 +291,15 @@ impl Agent {
     fn respond(&mut self, socket: std::net::TcpStream, ip: Ipv4Addr) -> Result<()> {
         let mut channel = Channel::open(socket, &self.keys.secret, false)?;
         match channel.receive()? {
-            ASK_FTP
-                if self.ftp.is_none() && self.keys.peers.iter().any(|p| p.key == channel.peer) =>
-            {
-                self.ftp_request = Some((folder::hex(&channel.peer), Instant::now() + TTL));
-                channel.send(READY)?;
+            ASK_FTP if self.keys.peers.iter().any(|p| p.key == channel.peer) => {
+                if self.ftp.is_some() {
+                    channel.send(FTP_RUNNING)?;
+                } else {
+                    self.ftp_request = Some((folder::hex(&channel.peer), Instant::now() + TTL));
+                    channel.send(READY)?;
+                }
             }
+            access::MANAGE => return self.receive_management(channel),
             files::FILES => return self.accept_files(channel),
             hosting::SITE => return self.receive_site(channel),
             PAIR => {
@@ -340,13 +401,47 @@ impl Agent {
             }
             "ftp_start" if self.role.listens() && self.ftp.is_none() && self.pending.is_none() => {
                 let cfg: Value = serde_json::from_str(arg).map_err(|_| FAILED)?;
-                let folder = self
+                if let Some(volume) = cfg["volume"].as_str() {
+                    self.ftp_root = Some(self.volume_folder(volume)?);
+                }
+                let mut folder = self
                     .ftp_root
                     .as_ref()
                     .ok_or("Select an FTP folder first.")?
                     .grant(cfg["write"] == true)?;
+                if let Some(requester) = cfg["requester"].as_str() {
+                    if !self
+                        .ftp_request
+                        .as_ref()
+                        .is_some_and(|(id, expires)| id == requester && *expires > Instant::now())
+                    {
+                        return Err("FTP request expired or changed. Review the current request.");
+                    }
+                    if let Some(policy) = self.access.active.get(requester) {
+                        if !policy.ftp.is_empty() || policy.future_ftp {
+                            let id = cfg["volume"]
+                                .as_str()
+                                .ok_or("Choose an approved FTP volume.")?;
+                            let removable =
+                                self.access.volumes.get(id).is_some_and(|v| v.removable);
+                            if !(policy.ftp.contains(&id.to_owned())
+                                || policy.future_ftp && removable)
+                                || cfg["write"] == true && !policy.ftp_write
+                            {
+                                return Err("FTP export exceeds this controller's approved scope.");
+                            }
+                        }
+                        folder.restrict(cfg["write"] == true, &policy.excluded);
+                    }
+                }
                 self.ftp = Some(ftp::Server::start(self.net.ok_or(OFF)?, folder, &cfg)?);
-                self.ftp_request = None;
+                self.access.ftp_owner = self
+                    .ftp_request
+                    .take()
+                    .filter(|(id, expiry)| {
+                        *expiry > Instant::now() && cfg["requester"].as_str() == Some(id.as_str())
+                    })
+                    .map(|(id, _)| id);
                 self.notice = "Unencrypted FTP enabled.";
                 Ok(())
             }
@@ -355,6 +450,7 @@ impl Agent {
                 Ok(())
             }
             "ftp_stop" => {
+                self.access.ftp_owner = None;
                 if self.ftp.take().is_some() {
                     self.notice = "FTP stopped.";
                 }
@@ -365,6 +461,45 @@ impl Agent {
                     .as_ref()
                     .ok_or(OFF)?
                     .disconnect(arg.parse().map_err(|_| FAILED)?);
+                Ok(())
+            }
+            "auto_access" => {
+                let net = self.automatic_network().ok_or(OFF)?;
+                self.start_lan(Role::Host, net, true)
+            }
+            "resume_access" => self.restore_grants(false),
+            "pause_access" => {
+                if self.access.site_owner.take().is_some() {
+                    self.hosting = Default::default();
+                }
+
+                let ids: Vec<_> = self.access.active.keys().cloned().collect();
+                for id in ids {
+                    self.access.clear(&id);
+                }
+                self.notice = "File access paused.";
+                self.disable_automatic()
+            }
+            "end_hosting" => {
+                self.access.site_owner = None;
+                self.hosting = Default::default();
+                Ok(())
+            }
+            "approve_access" => self.approve(serde_json::from_str(arg).map_err(|_| FAILED)?),
+            "revoke_access" => {
+                if self.access.ftp_owner.as_deref() == Some(arg) {
+                    self.ftp = None;
+                    self.access.ftp_owner = None;
+                }
+                if self.access.site_owner.as_deref() == Some(arg) {
+                    self.access.site_owner = None;
+                    self.hosting = Default::default();
+                }
+
+                self.access.clear(arg);
+                self.keys.grants.remove(arg);
+                self.store.save(&self.keys)?;
+                self.notice = "File access revoked.";
                 Ok(())
             }
             "view" => Ok(()),
@@ -380,7 +515,16 @@ impl Agent {
                 self.notice = "File sharing stopped.";
                 Ok(())
             }
-            "leave" if self.hosting.owner.is_some() || self.ftp.is_some() => {
+            "leave" if matches!(self.role, Role::Controller) => {
+                self.pending = None;
+                self.invite = None;
+                Ok(())
+            }
+            "leave"
+                if self.hosting.owner.is_some()
+                    || self.ftp.is_some()
+                    || !self.access.active.is_empty() =>
+            {
                 self.share = None;
                 self.pending = None;
                 self.invite = None;
@@ -394,7 +538,7 @@ impl Agent {
             "invite" if self.hosting.owner.is_some() => Err("End hosting before pairing."),
             "stop" => {
                 self.stop();
-                Ok(())
+                self.disable_automatic()
             }
             "cancel" => {
                 self.invite = None;
@@ -403,7 +547,9 @@ impl Agent {
                 Ok(())
             }
             "revoke" => {
-                self.ftp_request = None;
+                if self.ftp_request.as_ref().is_some_and(|(id, _)| id == arg) {
+                    self.ftp_request = None;
+                }
                 let mut peers = self.keys.peers.clone();
                 peers.retain(|p| p.id() != arg);
                 if peers.len() == self.keys.peers.len() {
@@ -411,14 +557,6 @@ impl Agent {
                 }
                 self.pending = None;
                 self.invite = None;
-                if self
-                    .keys
-                    .peers
-                    .iter()
-                    .any(|p| p.id() == arg && self.hosting.owner == Some(p.key))
-                {
-                    self.stop();
-                }
                 if let Some(session) = self.sessions.remove(arg) {
                     session.close();
                 }
@@ -428,6 +566,7 @@ impl Agent {
                 if self.share.as_ref().is_some_and(|s| s.id() == arg) {
                     self.share = None;
                 }
+                self.revoke_access(arg)?;
                 self.store.update(&mut self.keys, peers)?;
                 self.notice = "Device trust revoked.";
                 Ok(())
@@ -459,6 +598,13 @@ impl Agent {
 
     pub fn run(&mut self, action: &str, arg: &str) -> Value {
         let nets = interfaces();
+        #[cfg(target_os = "linux")]
+        if let Some(active) = self.net {
+            if network::connection_profile(active) != self.access.profile {
+                self.stop();
+                self.notice = "Network profile changed. Review LAN access on this network.";
+            }
+        }
         if self.net.is_some_and(|active| {
             !nets
                 .iter()
@@ -466,6 +612,9 @@ impl Agent {
         }) {
             self.stop();
             self.notice = "Network changed. Choose a network again.";
+        }
+        if action == "access_choices" {
+            return json!({"volumes": self.access.choices(), "network": self.net.map(|net|self.network_scope(net))});
         }
         if action == "choose" {
             let opts: Value = serde_json::from_str(arg).unwrap_or_default();
@@ -510,13 +659,13 @@ impl Agent {
             .keys
             .peers
             .iter()
-            .map(|p| json!({"id":p.id(),"address":p.address}))
+            .map(|p| json!({"id":p.id(),"address":p.address,"policy":self.access.active.get(&p.id())}))
             .collect();
         let hosting = self
             .hosting
             .owner
             .and_then(|_| self.net.map(|net| self.hosting.report(net.ip)));
-        json!({"ftp":self.ftp.as_ref().map(ftp::Server::report),"ftpFolder":self.ftp_root.is_some(),"ftpRequest":self.ftp_request.as_ref().map(|(id,_)|id),"shared":self.share.as_ref().map(|s|&s.label),"hosting":hosting,"role":self.role.label(),"local":self.net.map(|n|n.ip),
+        json!({"canRemember":self.access.profile.is_some(),"fileGrants":self.access.active.len(),"remembered":self.keys.grants.len(),"volumes":self.access.choices(),"scope":self.net.map(|net|self.network_scope(net)),"ftp":self.ftp.as_ref().map(ftp::Server::report),"ftpFolder":self.ftp_root.is_some(),"ftpRequest":self.ftp_request.as_ref().map(|(id,_)|id),"shared":self.share.as_ref().map(|s|&s.label),"hosting":hosting,"role":self.role.label(),"local":self.net.map(|n|n.ip),
               "interfaces":nets.iter().map(|n|n.ip).collect::<Vec<_>>(),
               "notice":self.notice,"nearby":self.nearby,"trusted":trusted,
               "invite":self.invite.map(seconds),"pending":pending})
@@ -540,16 +689,57 @@ pub fn execute(path: &Path, action: &str, arg: &str) -> Result<Value> {
         .lock()
         .map_err(|_| "Restart Latilume to reset LAN access.")?;
     if slot.is_none() {
-        *slot = Some(Agent::open(path)?);
+        let mut agent = Agent::open(path)?;
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(home) = std::env::var_os("HOME") {
+                agent.set_volumes(access::desktop_volumes(Path::new(&home)))?;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(net) = agent.automatic_network() {
+            if agent.start_lan(Role::Host, net, true).is_err() {
+                agent.stop();
+                agent.notice = "Automatic access unavailable. Review Permissions.";
+            }
+        }
+        *slot = Some(agent);
     }
     let agent = slot.as_mut().unwrap();
-    if action == "ftp_request" {
+    if action == "auto_available" {
+        return Ok(json!({"available":agent.automatic_network().is_some()}));
+    }
+    if action == "network_profile" && cfg!(target_os = "android") {
+        let profile = (!arg.is_empty()).then(|| arg.to_owned());
+        if agent.net.is_some() && agent.access.profile != profile {
+            agent.stop();
+            agent.notice = "Network changed. Review LAN access on this network.";
+            *DIRECTORY.lock().map_err(|_| FAILED)? = agent.directory();
+        }
+        agent.access.profile = profile;
+        return Ok(json!({"ok":true}));
+    }
+    if action == "set_volumes" && cfg!(target_os = "android") {
+        agent.set_volumes(serde_json::from_str(arg).map_err(|_| FAILED)?)?;
+        return Ok(json!({"ok":true}));
+    }
+    if action == "manage_host" || action == "ftp_request" {
+        let command: Value = if action == "manage_host" {
+            serde_json::from_str(arg).map_err(|_| FAILED)?
+        } else {
+            Value::Null
+        };
+        let target_id = if action == "manage_host" {
+            command["id"].as_str().ok_or(FAILED)?
+        } else {
+            arg
+        };
         let net = agent.net.filter(|_| agent.role.initiates()).ok_or(OFF)?;
         let target = agent
             .keys
             .peers
             .iter()
-            .find(|p| p.id() == arg)
+            .find(|p| p.id() == target_id)
             .ok_or(OFF)?
             .clone();
         let secret = agent.keys.secret;
@@ -559,24 +749,37 @@ pub fn execute(path: &Path, action: &str, arg: &str) -> Result<Value> {
             if c.peer != target.key {
                 return Err(FAILED);
             }
-            c.send(ASK_FTP)?;
-            if c.receive()? != READY {
-                return Err(FAILED);
+            if action == "manage_host" {
+                c.send(access::MANAGE)?;
+                if c.receive()? != READY {
+                    return Err(FAILED);
+                }
+                c.send_data(&serde_json::to_vec(&command["request"]).map_err(|_| FAILED)?)?;
+                return serde_json::from_slice(&c.data()?).map_err(|_| FAILED);
             }
-            Ok(json!({"ok":true}))
+            c.send(ASK_FTP)?;
+            match c.receive()? {
+                FTP_RUNNING => Ok(json!({"ok":true,"running":true})),
+                READY => Ok(json!({"ok":true,"running":false})),
+                _ => Err(FAILED),
+            }
         })();
         return Ok(result.unwrap_or_else(|e| json!({"error":e})));
     }
     if action == "ftp_start" && cfg!(target_os = "android") {
         agent.ftp_root = None;
         let cfg: Value = serde_json::from_str(arg).map_err(|_| FAILED)?;
-        let label = cfg["label"]
-            .as_str()
-            .filter(|v| matches!(*v, "Inbox" | "Projects"))
-            .ok_or(FAILED)?;
-        let root = path.join("Shared").join(label);
-        std::fs::create_dir_all(&root).map_err(|_| FAILED)?;
-        agent.ftp_root = Some(folder::Folder::new(&root, false, false, 0)?);
+        agent.ftp_root = Some(if let Some(volume) = cfg["volume"].as_str() {
+            agent.volume_folder(volume)?
+        } else {
+            let label = cfg["label"]
+                .as_str()
+                .filter(|v| matches!(*v, "Inbox" | "Projects"))
+                .ok_or(FAILED)?;
+            let root = path.join("Shared").join(label);
+            std::fs::create_dir_all(&root).map_err(|_| FAILED)?;
+            folder::Folder::new(&root, false, false, 0)?
+        });
     }
     if action == "share" || action == "native_share" {
         if let Err(e) = agent.share(path, arg) {

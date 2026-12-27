@@ -27,9 +27,56 @@ pub struct Folder {
     write: bool,
     delete: bool,
     quota: u64,
+    location: std::path::PathBuf,
+    excluded: Vec<String>,
 }
 
 fn valid(name: &str) -> Result<()> {
+    let lower = name.to_lowercase();
+    if name.starts_with('.')
+        || matches!(
+            lower.as_str(),
+            "android"
+                | "appdata"
+                | "library"
+                | "node_modules"
+                | "secrets"
+                | "credentials"
+                | "passwords"
+                | "system volume information"
+                | "lost+found"
+                | "system"
+                | "private"
+                | "windows"
+                | "program files"
+                | "id_rsa"
+                | "id_ed25519"
+                | "id_ecdsa"
+                | "keyrings"
+                | "firefox"
+                | "chrome"
+                | "chromium"
+                | "login data"
+                | "cookies"
+                | "devices.json"
+        )
+        || [
+            ".pem",
+            ".key",
+            ".p12",
+            ".jks",
+            ".keystore",
+            ".kdbx",
+            ".pfx",
+            ".env",
+            ".gpg",
+            ".ovpn",
+        ]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+    {
+        return Err(BAD);
+    }
     if name.is_empty()
         || name == "."
         || name == ".."
@@ -53,6 +100,9 @@ fn open(parent: &File, name: &str, flags: OFlags) -> Result<File> {
         .map_err(|_| BAD)?,
     );
     let meta = file.metadata().map_err(|_| BAD)?;
+    if meta.dev() != parent.metadata().map_err(|_| BAD)?.dev() {
+        return Err(BAD);
+    }
     if !(meta.is_dir() || (meta.is_file() && meta.nlink() == 1)) {
         return Err(BAD);
     }
@@ -109,26 +159,40 @@ fn usage(dir: &File, depth: u8) -> Result<u64> {
     Ok(total)
 }
 
-fn stamp(file: &mut File, depth: u8) -> Result<String> {
-    if depth > 48 {
-        return Err(BAD);
-    }
-    if !file.metadata().map_err(|_| BAD)?.is_dir() {
-        return hash(file);
-    }
-    let mut h = Sha256::new();
-    h.update(b"directory");
-    for name in names(file)? {
-        valid(&name)?;
-        let mut child = open(file, &name, OFlags::RDONLY)?;
-        h.update((name.len() as u64).to_le_bytes());
-        h.update(name.as_bytes());
-        h.update(stamp(&mut child, depth + 1)?.as_bytes());
-    }
-    Ok(format!("dir-{}", hex(&h.finalize())))
-}
-
 impl Folder {
+    fn stamp(&self, file: &mut File, depth: u8) -> Result<String> {
+        if depth > 48 {
+            return Err(BAD);
+        }
+        if !file.metadata().map_err(|_| BAD)?.is_dir() {
+            return hash(file);
+        }
+        let mut h = Sha256::new();
+        h.update(b"directory");
+        for name in names(file)? {
+            self.allowed(&name)?;
+            let mut child = open(file, &name, OFlags::RDONLY)?;
+            h.update((name.len() as u64).to_le_bytes());
+            h.update(name.as_bytes());
+            h.update(self.stamp(&mut child, depth + 1)?.as_bytes());
+        }
+        Ok(format!("dir-{}", hex(&h.finalize())))
+    }
+
+    fn check_tree(&self, dir: &File, depth: u8) -> Result<()> {
+        if depth > 48 {
+            return Err(BAD);
+        }
+        if dir.metadata().map_err(|_| BAD)?.is_dir() {
+            for name in names(dir)? {
+                self.allowed(&name)?;
+                let child = open(dir, &name, OFlags::RDONLY)?;
+                self.check_tree(&child, depth + 1)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn new(path: &Path, write: bool, delete: bool, quota: u64) -> Result<Self> {
         let root = File::from(
             fs::open(
@@ -142,6 +206,8 @@ impl Folder {
         let id = hex(&Sha256::digest(format!("{}-{}", m.dev(), m.ino())));
         Ok(Self {
             root,
+            location: path.to_owned(),
+            excluded: vec![],
             revoked: AtomicBool::new(false),
             id,
             write,
@@ -150,9 +216,22 @@ impl Folder {
         })
     }
 
+    pub fn restrict(&mut self, delete: bool, excluded: &[String]) {
+        self.delete = delete;
+        self.excluded = excluded.iter().map(|v| v.to_lowercase()).collect();
+    }
+    fn allowed(&self, name: &str) -> Result<()> {
+        valid(name)?;
+        if self.excluded.contains(&name.to_lowercase()) {
+            return Err(DENY);
+        }
+        Ok(())
+    }
     pub(crate) fn grant(&self, write: bool) -> Result<Self> {
         self.active()?;
         Ok(Self {
+            location: self.location.clone(),
+            excluded: self.excluded.clone(),
             root: self.root.try_clone().map_err(|_| IO)?,
             id: self.id.clone(),
             write,
@@ -170,7 +249,7 @@ impl Folder {
             return Err(BAD);
         }
         for part in path.split('/') {
-            valid(part)?;
+            self.allowed(part)?;
             d = open(&d, part, OFlags::DIRECTORY | OFlags::RDONLY)?;
         }
         Ok(d)
@@ -190,6 +269,11 @@ impl Folder {
     }
 
     fn active(&self) -> Result<()> {
+        let a = self.root.metadata().map_err(|_| BAD)?;
+        let b = std::fs::symlink_metadata(&self.location).map_err(|_| BAD)?;
+        if a.dev() != b.dev() || a.ino() != b.ino() {
+            return Err(BAD);
+        }
         if self.revoked.load(Ordering::Acquire) {
             Err(DENY)
         } else {
@@ -207,12 +291,16 @@ impl Folder {
         if op == "list" {
             let dir = self.directory(path)?;
             let mut items = vec![];
-            for raw in names(&dir)? {
+            let offset = q["offset"].as_u64().unwrap_or(0) as usize;
+            let limit = q["limit"].as_u64().unwrap_or(10000).clamp(1, 10000) as usize;
+            let entries = names(&dir)?;
+            let next = (offset.saturating_add(limit) < entries.len()).then(|| offset + limit);
+            for raw in entries.into_iter().skip(offset).take(limit) {
                 if raw.starts_with(PART) {
                     continue;
                 }
                 let name = raw.strip_prefix(TRASH).unwrap_or(&raw);
-                if valid(name).is_err() {
+                if self.allowed(name).is_err() {
                     continue;
                 }
                 let Ok(f) = open(&dir, &raw, OFlags::RDONLY) else {
@@ -223,13 +311,13 @@ impl Folder {
             }
             let (total, free) = self.free()?;
             return Ok((
-                json!({"items":items,"total":total,"free":free,"used":total-free,
+                json!({"items":items,"next":next,"total":total,"free":free,"used":total-free,
                 "root":self.id,"quota":self.quota,"write":self.write,"delete":self.delete}),
                 vec![],
             ));
         }
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-        valid(name)?;
+        self.allowed(name)?;
         let dir = self.directory(parent)?;
         let get = || open(&dir, name, OFlags::RDONLY);
         let rename = |from: &str, to: &str| {
@@ -243,7 +331,35 @@ impl Folder {
         let mut out = json!({});
         let mut data = vec![];
         match op {
-            "hash" => out = json!({"hash":stamp(&mut get()?,0)?}),
+            "thumbnail" => {
+                let mut file = get()?;
+                let metadata = file.metadata().map_err(|_| BAD)?;
+                if name.to_ascii_lowercase().ends_with(".png")
+                    && metadata.is_file()
+                    && metadata.len() <= 24576
+                {
+                    let mut image = Vec::new();
+                    std::io::Read::by_ref(&mut file)
+                        .take(24577)
+                        .read_to_end(&mut image)
+                        .map_err(|_| IO)?;
+                    if image.len() <= 24576
+                        && image.len() >= 33
+                        && image.starts_with(b"\x89PNG\r\n\x1a\n")
+                        && &image[12..16] == b"IHDR"
+                        && (1..=256).contains(&u32::from_be_bytes(
+                            image[16..20].try_into().map_err(|_| BAD)?,
+                        ))
+                        && (1..=256).contains(&u32::from_be_bytes(
+                            image[20..24].try_into().map_err(|_| BAD)?,
+                        ))
+                        && !image.windows(4).any(|part| part == b"acTL")
+                    {
+                        out = json!({"png":image});
+                    }
+                }
+            }
+            "hash" => out = json!({"hash":self.stamp(&mut get()?,0)?}),
             "read" => {
                 let mut f = get()?;
                 f.seek(SeekFrom::Start(q["offset"].as_u64().ok_or(BAD)?))
@@ -254,15 +370,16 @@ impl Folder {
             }
             "trash" if self.delete => {
                 let mut item = get()?;
-                if !digest.is_empty() && stamp(&mut item, 0)? != digest {
+                self.check_tree(&item, 0)?;
+                if !digest.is_empty() && self.stamp(&mut item, 0)? != digest {
                     return Err(MISMATCH);
                 }
                 rename(name, &trash)?;
                 // A local editor could swap a path during the first hash.
                 // Never permanently remove it. Restore on a changed stamp.
                 if !digest.is_empty() {
-                    let moved =
-                        open(&dir, &trash, OFlags::RDONLY).and_then(|mut file| stamp(&mut file, 0));
+                    let moved = open(&dir, &trash, OFlags::RDONLY)
+                        .and_then(|mut file| self.stamp(&mut file, 0));
                     if moved.as_deref() != Ok(digest) {
                         rename(&trash, name)?;
                         return Err(MISMATCH);
@@ -278,8 +395,8 @@ impl Folder {
                 .map_err(|_| "Cannot create directory. Check name and permissions.")?,
             "rename" if self.write => {
                 let to = q["to"].as_str().ok_or(BAD)?;
-                valid(to)?;
-                get()?;
+                self.allowed(to)?;
+                self.check_tree(&get()?, 0)?;
                 rename(name, to)?;
             }
             "offset" if self.write => {
@@ -324,7 +441,7 @@ impl Folder {
                 f.sync_all().map_err(|_| IO)?;
                 self.active()?;
                 if q["replace"] == true && self.delete {
-                    if q["previous"] != stamp(&mut get()?, 0)? {
+                    if q["previous"] != self.stamp(&mut get()?, 0)? {
                         return Err("Destination changed. Cancel and start again.");
                     }
                     self.active()?;
@@ -345,7 +462,7 @@ impl Folder {
     fn leaf<'a>(&self, path: &'a str) -> Result<(File, &'a str)> {
         self.active()?;
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-        valid(name)?;
+        self.allowed(name)?;
         Ok((self.directory(parent)?, name))
     }
     pub(crate) fn ftp_directory(&self, path: &str) -> Result<()> {
@@ -365,7 +482,7 @@ impl Folder {
             let Ok(name) = entry.file_name().to_str() else {
                 continue;
             };
-            if valid(name).is_err() {
+            if self.allowed(name).is_err() {
                 continue;
             }
             let Ok(item) = open(&dir, name, OFlags::RDONLY) else {
@@ -391,6 +508,7 @@ impl Folder {
         let (dir, name) = self.leaf(path)?;
         let item = open(&dir, name, OFlags::RDONLY)?;
         if op == "RNTO" {
+            self.check_tree(&item, 0)?;
             let (other, target) = self.leaf(to)?;
             fs::renameat_with(&dir, name, &other, target, RenameFlags::NOREPLACE)
                 .map_err(|_| IO)?;

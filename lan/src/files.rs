@@ -58,7 +58,36 @@ fn receive(c: &mut Channel) -> Result<Value> {
     }
     serde_json::from_slice(&data).map_err(|_| FAILED)
 }
-fn serve(mut channel: Channel, folder: Arc<Folder>, serial: Arc<Mutex<()>>) -> Result<()> {
+enum SharedRoots {
+    Folder(Arc<Folder>),
+    Volumes(super::access::Roots),
+}
+impl SharedRoots {
+    fn run(&self, mut q: Value, bytes: &[u8]) -> Result<Reply> {
+        let Self::Volumes(roots) = self else {
+            if let Self::Folder(folder) = self {
+                return folder.run(&q, bytes);
+            }
+            return Err(DENIED);
+        };
+        let path = q["path"].as_str().ok_or(DENIED)?;
+        if path.is_empty() && q["op"] == "list" {
+            let items: Vec<_> = roots
+                .keys()
+                .map(|name| json!({"name":name,"folder":true,"size":0,"volume":true}))
+                .collect();
+            return Ok((
+                json!({"items":items,"catalog":true,"write":false,"delete":false}),
+                vec![],
+            ));
+        }
+        let (name, relative) = path.split_once('/').unwrap_or((path, ""));
+        let folder = roots.get(name).ok_or(DENIED)?;
+        q["path"] = json!(relative);
+        folder.run(&q, bytes)
+    }
+}
+fn serve(mut channel: Channel, folder: SharedRoots, serial: Arc<Mutex<()>>) -> Result<()> {
     channel.send(READY)?;
     loop {
         let q: Value = serde_json::from_slice(&channel.data_timeout(Duration::from_secs(30))?)
@@ -68,14 +97,15 @@ fn serve(mut channel: Channel, folder: Arc<Folder>, serial: Arc<Mutex<()>>) -> R
         } else {
             vec![]
         };
+        let reading = q["op"] == "read";
         let result = {
             let _guard = serial.lock().map_err(|_| FAILED)?;
-            folder.run(&q, &bytes)
+            folder.run(q, &bytes)
         };
         match result {
             Ok((v, b)) => {
                 send(&mut channel, &v)?;
-                if q["op"] == "read" {
+                if reading {
                     channel.send_data(&b)?;
                 }
             }
@@ -159,16 +189,31 @@ impl Agent {
         Ok(())
     }
     pub fn accept_files(&mut self, c: Channel) -> Result<()> {
-        let share = self
-            .share
-            .as_mut()
-            .filter(|s| s.owner == c.peer)
-            .ok_or(DENIED)?;
-        if let Some(old) = share.socket.replace(c.socket()?) {
+        let id = super::folder::hex(&c.peer);
+        let (folder, serial, old) = if let Some(roots) = self.access.roots.get(&id) {
+            if roots.is_empty() {
+                return Err(DENIED);
+            }
+            (
+                SharedRoots::Volumes(roots.clone()),
+                self.access.serial.clone(),
+                self.access.sockets.insert(id, c.socket()?),
+            )
+        } else {
+            let share = self
+                .share
+                .as_mut()
+                .filter(|s| s.owner == c.peer)
+                .ok_or(DENIED)?;
+            (
+                SharedRoots::Folder(share.folder.clone()),
+                share.serial.clone(),
+                share.socket.replace(c.socket()?),
+            )
+        };
+        if let Some(old) = old {
             let _ = old.shutdown(Shutdown::Both);
         }
-        let folder = share.folder.clone();
-        let serial = share.serial.clone();
         thread::Builder::new()
             .name("file-session".into())
             .spawn(move || {

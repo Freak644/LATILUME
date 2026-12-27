@@ -23,7 +23,7 @@ class FoldersActivity : Activity() {
         current = File(savedInstanceState?.getString("folder") ?: base.path)
         selected = savedInstanceState?.getString("selected")?.let { File(it) }
         body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        setContentView(ScrollView(this).apply {
+        setWorkspacePage(ScrollView(this).apply {
             addView(body)
             setOnApplyWindowInsetsListener { view, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars())
@@ -49,6 +49,24 @@ class FoldersActivity : Activity() {
         body.removeAllViews()
         body.addView(TextView(this).apply { text = "Shared/${current.relativeTo(base).path}\n$message" })
         button("Done") { finish() }
+        if (current == base) {
+            val hosts = LinearLayout(this).also { it.orientation = LinearLayout.VERTICAL; body.addView(it) }
+            Pairing.worker.execute {
+                val state = runCatching { org.json.JSONObject(Pairing.execute(noBackupFilesDir.path,"view","")) }.getOrNull()
+                val trusted = state?.optJSONArray("trusted")
+                runOnUiThread {
+                    if (!isDestroyed && hosts.parent === body && state?.optString("role") in listOf("Controller","Hybrid") && trusted != null) {
+                        for (i in 0 until trusted.length()) {
+                            val id = trusted.getJSONObject(i).getString("id")
+                            hosts.addView(Button(this).apply {
+                                text = "Files · " + id.take(12)
+                                setOnClickListener { startActivity(Intent(this@FoldersActivity,PeerFilesActivity::class.java).putExtra("peer",id)) }
+                            })
+                        }
+                    }
+                }
+            }
+        }
         if (current != base) {
             button("Up") { current = requireNotNull(current.parentFile); showFolder() }
             button("Import file") {

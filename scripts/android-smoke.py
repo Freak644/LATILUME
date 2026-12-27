@@ -115,11 +115,11 @@ def forwarded_host():
     # Console redir targets the virtual Ethernet guest. Outbound pairing
     # also works on Wi-Fi, so successful pairing alone cannot verify this.
     ethernet = "10.0.2.15"
-    controls = devices("host")
+    controls = devices("set up as a host")
     if ethernet not in controls:
         tap(controls["network selector"])
         tap(devices(ethernet)[ethernet])
-    tap(devices("host", ethernet)["host"])
+    tap(devices("set up as a host", ethernet)["set up as a host"])
     devices("host · " + ethernet, "allow hosting")
 
 
@@ -164,7 +164,7 @@ def hosting(control):
     tap(devices("folder · inbox")["folder · inbox"])
     devices("verified.txt")
     tap(devices("done")["done"])
-    tap(devices("controller")["controller"])
+    tap(devices("use this device as a controller")["use this device as a controller"])
     print("PASS: encrypted file, reinstall preservation, explicit hosting, independent HTTP fetch and remote stop")
 
 
@@ -210,6 +210,17 @@ def pair_on_runner(legacy=False):
                 proc.wait(timeout=10)
 
 
+def exercise_workspace():
+    tap(home()["tools"])
+    tools = devices("all tools", "search tools", "files", "ftp server")
+    tap(tools["files"])
+    devices("done", "folder · inbox", "folder · projects")
+    shell("input", "keyevent", "KEYCODE_BACK")
+    tap(devices("home")["home"])
+    home()
+    print("PASS: compact Tools navigation and local Files")
+
+
 def exercise_inventory():
     tap(home()["inventory"])
     controls = devices("deployment estimate", "hardware inventory")
@@ -226,7 +237,7 @@ def exercise_inventory():
 
 def background_ftp():
     # The disposable emulator uses a random in-app password. Never read it.
-    tap(devices("host", "10.0.2.15")["host"])
+    tap(devices("set up as a host", "10.0.2.15")["set up as a host"])
     tap(devices("ftp server")["ftp server"])
     tap(devices("trust lan and start")["trust lan and start"])
     devices("stop ftp")
@@ -259,16 +270,16 @@ def exercise_devices():
     tap(home()["devices"])
     if int(os.environ["API"]) >= 37:
         denied = devices("allow local network access", "lan access is off.")
-        assert "host" not in denied
+        assert "set up as a host" not in denied
         shell("input", "keyevent", "KEYCODE_BACK")
         home()
         shell("pm", "grant", package, "android.permission.ACCESS_LOCAL_NETWORK")
         tap(home()["devices"])
-    tap(devices("host", "controller", "hybrid")["host"])
+    tap(devices("set up as a host", "use this device as a controller", "use both")["set up as a host"])
     tap(devices("open pairing")["open pairing"])
     tap(devices("cancel pairing")["cancel pairing"])
     tap(devices("stop lan")["stop lan"])
-    tap(devices("controller")["controller"])
+    tap(devices("use this device as a controller")["use this device as a controller"])
     pair_on_runner()
     tap(devices("stop lan")["stop lan"])
     devices("lan access is off.", "no paired devices yet.")
@@ -331,6 +342,7 @@ time.sleep(2)
 shell("input", "keyevent", "KEYCODE_WAKEUP")
 shell("wm", "dismiss-keyguard")
 home()
+exercise_workspace()
 exercise_inventory()
 exercise_devices()
 assert "Success" in adb("uninstall", package)
