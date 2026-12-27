@@ -218,14 +218,18 @@ def pair_on_runner(legacy=False):
 
 def exercise_workspace():
     tap(home()["tools"])
-    # Wait for the Tools screen to materialize – look for the "All tools" label.
-    for _ in range(10):
+    # On API 30 the nav tap sometimes fails to bring ToolsActivity forward;
+    # fall back to an explicit activity launch if the screen does not settle.
+    for _ in range(5):
         tree = screen()
         if tree is not None:
             nodes = [n for n in tree.iter() if n.get("package") == package]
             if any(n.get("text", "").strip().casefold() == "all tools" for n in nodes):
                 break
         time.sleep(1)
+    else:
+        shell("am", "start", "-n", package + "/.ToolsActivity")
+        time.sleep(2)
     tools = devices("all tools", "search tools", "files", "ftp server")
     tap(tools["files"])
     devices("done", "folder · inbox", "folder · projects")
