@@ -90,13 +90,17 @@ def devices(*required):
         labels = {node.get("text", "").strip().casefold(): node for node in nodes}
         for node in nodes:
             if node.get("class") == "android.widget.EditText":
+                hint = (node.get("hint") or "").strip().casefold()
+                if hint:
+                    labels[hint] = node
                 labels["field"] = node
             if node.get("class") == "android.widget.Spinner":
                 labels["network selector"] = node
-        if set(required) <= labels.keys():
+        missing = [r for r in required if r not in labels]
+        if not missing:
             return labels
         time.sleep(1)
-    raise AssertionError("Missing device controls: " + ", ".join(required))
+    raise AssertionError("Missing device controls: " + ", ".join(missing))
 
 
 def type_in(field, value):
